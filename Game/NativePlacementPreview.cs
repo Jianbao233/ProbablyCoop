@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 using Newtonsoft.Json.Linq;
 using ProbablyCoop.Core;
@@ -17,6 +18,39 @@ internal sealed partial class NativeWorld
 
     private readonly List<PlacementPreview> placementPreviews = new List<PlacementPreview>();
     internal bool HasPendingPlacements => placementPreviews.Count > 0;
+
+    // A local extension may move grid items without submitting a shared operation.
+    // Restore that grid only if every item still belongs to it and its confirmed
+    // placement reproduces the host's proof, including stack size and ownership.
+    private bool RestoreConfirmedGridPlacement(GameGridInventory grid)
+    {
+        uint parent = model.ReplicaId(grid);
+        var root = appliedRoots?.Children<JObject>().FirstOrDefault(row => (uint)row["entity"] == parent);
+        var container = root ?? (model.Data.TryGetValue(parent, out var nested) ? nested : null);
+        if (container?["items"] is not JArray rows || rows.Count != grid.childItems.Count) return false;
+
+        var remaining = new HashSet<GameItem>(grid.childItems);
+        var ordered = new List<GameItem>(rows.Count);
+        var changes = new List<(GameItemElement Item, GridShape Placement)>();
+        foreach (JObject row in rows)
+        {
+            uint id = (uint)(root == null ? row["entity"] : row["data"]);
+            if (!model.Objects.TryGetValue(id, out var node) || node is not GameItemElement item ||
+                !ReferenceEquals(item.parentInventory, grid) || !remaining.Remove(item) ||
+                !model.Data.TryGetValue(id, out var data)) return false;
+            ordered.Add(item);
+            string expected = (string)data["moveToken"];
+            if (ReplicaMoveToken(item) == expected) continue;
+            var placement = NativeMirrorProbe.ReadPlacementShape(data);
+            if (MoveToken(item, id, parent, placement) != expected) return false;
+            changes.Add((item, placement));
+        }
+        if (changes.Count == 0) return false;
+        foreach (var change in changes) change.Item.modifiedShape = change.Placement;
+        OrderReplicaInventory(grid, ordered);
+        foreach (var change in changes) change.Item.Validate();
+        return true;
+    }
 
     private void PreviewHandPlacement(JObject command, PendingActions.Entry action)
     {

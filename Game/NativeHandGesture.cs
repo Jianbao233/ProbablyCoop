@@ -55,15 +55,27 @@ internal sealed partial class NativeWorld
     {
         var items = selection.ToArray();
         var rows = new JArray();
+        bool sourceChanged = false;
         foreach (var item in items)
         {
             if (!TryData(item, out var data) || data["moveToken"]?.Type != JTokenType.String) break;
-            rows.Add(new JObject { ["id"]=(uint)data["entity"], ["token"]=ReplicaMoveToken(item) });
+            string token = ReplicaMoveToken(item);
+            sourceChanged |= token != (string)data["moveToken"];
+            rows.Add(new JObject { ["id"]=(uint)data["entity"], ["token"]=token });
         }
         gesture = new Gesture { Serial=checked(++nextHandSerial), Items=items, Sources=rows, Group=group, Context=observedOperationContext };
         if (items.Length is < 1 or > PickupLease.MaxItems || rows.Count != items.Length)
         {
             CancelGesture();
+            return;
+        }
+        if (sourceChanged && placementPreviews.Count == 0 && releasedHands.Count == 0)
+        {
+            CancelGesture();
+            bool restored = false;
+            foreach (var grid in items.Select(item => item.parentInventory).OfType<GameGridInventory>().Distinct())
+                restored |= RestoreConfirmedGridPlacement(grid);
+            if (restored) CommandNotice(ModHelper.GetLocalized("probably_coop", "drop_layout_restored"));
             return;
         }
         gesture.Action = handActions.Reserve(gesture.Serial, rows.Select(row=>(uint)row["id"]).ToArray());

@@ -236,6 +236,7 @@ drop_full,目标没有足够空间，物品留在原处。
 drop_busy,物品或目标正被占用，物品留在原处。
 drop_unavailable,物品无法放到或用于该目标，物品留在原处。
 drop_stale,物品或目标已变化，已恢复未确认的移动。
+drop_layout_restored,已按房主确认的位置恢复这个容器。请重新拿取物品。
 allow_mod_differences,允许模组不同的合伙人加入
 decline_protocol,双方的联机模组版本相差太大，无法连接。
 decline_game,双方的游戏版本不同。
@@ -356,7 +357,7 @@ opening_no_debt,开局资金足够支付职业费用。
 opening_debt_waived,免除开局差额 {0}。
 opening_debt_schedule,开局欠款 {0} · 每周附加房租 {1}
 opening_partner_perks,合伙人开局天赋
-opening_partner_perks_hint,选择个人和店铺天赋。共享赠品和设施只发放一次。
+opening_partner_perks_hint,个人天赋只影响选择者。店铺设施两人共用，同一份共享赠品只发一次。
 opening_rent_calendar,下次租金 {0}（含开局分摊 {1} · 已欠 {2}） · 距离交租 {3} 天\n开局欠款还剩 {4}
 join_mod_title,入房向导
 join_mod_can_try,发现 Mod 差异 · 可以尝试加入

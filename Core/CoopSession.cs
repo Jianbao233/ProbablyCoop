@@ -36,6 +36,7 @@ internal sealed class CoopSession
     private bool admitted;
     private bool waitingForWorldReady;
     private bool nativeProjectionReady;
+    private bool awaitingFirstNativeShop;
     private double worldLoadDeadline;
     private const double PlaySilenceSeconds = 12;
     private const double WorldLoadGraceSeconds = 60;
@@ -87,6 +88,7 @@ internal sealed class CoopSession
         WorldGeneration = 0;
         waitingForWorldReady = false;
         nativeProjectionReady = false;
+        awaitingFirstNativeShop = false;
         worldLoadDeadline = 0;
         epoch = Guid.Empty;
         admitted=!requireApproval;
@@ -110,6 +112,7 @@ internal sealed class CoopSession
         WorldGeneration = 0;
         waitingForWorldReady = false;
         nativeProjectionReady = false;
+        awaitingFirstNativeShop = false;
         worldLoadDeadline = 0;
         JoinPending=false;
         challenge=0;
@@ -204,10 +207,9 @@ internal sealed class CoopSession
         if (State != LinkState.Connected) return;
         double measuredNow = measurementClock?.Invoke() ?? now;
         Measurements.Tick(measuredNow);
-        // Receiving the last page leaves the guest with native scene loading
-        // and inventory projection still to do. Unity can block heartbeats
-        // during either operation. Return to the play timeout once it is ready.
-        bool loadingProjection = !nativeProjectionReady && Native.HasFullCheckpointTraffic;
+        // A slow host can block Unity before its first checkpoint or even
+        // before a lost load announcement can be retried.
+        bool loadingProjection = !nativeProjectionReady && (awaitingFirstNativeShop || Native.HasFullCheckpointTraffic);
         double silenceLimit = loadingProjection ? WorldLoadGraceSeconds : PlaySilenceSeconds;
         if (now - lastReceive >= silenceLimit && (nativeProjectionReady || now >= worldLoadDeadline))
         {
@@ -256,10 +258,19 @@ internal sealed class CoopSession
         SendPending(now);
     }
 
+    internal void AwaitFirstNativeShop()
+    {
+        if (!host && State == LinkState.Connected && !nativeProjectionReady)
+            awaitingFirstNativeShop = true;
+    }
+
     internal void MarkNativeProjectionReady()
     {
         if (!host && State == LinkState.Connected && Native.FullRevision != 0)
+        {
             nativeProjectionReady = true;
+            awaitingFirstNativeShop = false;
+        }
     }
 
     internal void MoveCursor(ushort x, ushort y, bool visible, bool click, ulong surface = 0,

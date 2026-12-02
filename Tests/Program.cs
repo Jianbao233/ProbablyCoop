@@ -752,6 +752,47 @@ static void CheckWorldReload(byte[] fingerprint)
 
 static void CheckNativeProjectionGrace(byte[] fingerprint)
 {
+    foreach (bool abandon in new[] { false, true })
+    {
+        var toHost = new Queue<byte[]>();
+        var toGuest = new Queue<byte[]>();
+        var host = new CoopSession(true, fingerprint, (p, _) => { toGuest.Enqueue(p); return true; });
+        var guest = new CoopSession(false, fingerprint, (p, _) => { toHost.Enqueue(p); return true; });
+        void Drain(double time)
+        {
+            while (toGuest.Count > 0 || toHost.Count > 0)
+            {
+                while (toHost.TryDequeue(out var command)) host.Receive(command, false, time);
+                while (toGuest.TryDequeue(out var update)) guest.Receive(update, false, time);
+            }
+        }
+        host.Connect(0);
+        guest.Connect(0);
+        guest.Tick(0);
+        Drain(0);
+        guest.AwaitFirstNativeShop();
+        Check(host.BeginWorldReload(1), "the native host starts loading the lobby checkpoint");
+        host.Tick(1);
+        toGuest.Clear(); // The first scene announcement is lost just before Unity blocks.
+        guest.Tick(20);
+        Check(guest.State == LinkState.Connected && guest.WorldGeneration == 0,
+            "guest awaiting its first shop tolerates a missing announcement and a nineteen-second host stall");
+        if (abandon)
+        {
+            guest.Tick(61);
+            Check(guest.State == LinkState.TimedOut, "a host lost before its first shop still expires");
+            continue;
+        }
+        host.Tick(21);
+        Drain(21);
+        Check(guest.WorldGeneration == 1 && !host.WorldReloadPending, "retried scene announcement completes");
+        host.Native.PublishCheckpoint(NativeSnapshotBinary.Pack(new JObject { ["day"] = 1 }));
+        host.Tick(22);
+        Drain(22);
+        guest.MarkNativeProjectionReady();
+        guest.Tick(35);
+        Check(guest.State == LinkState.TimedOut, "ordinary timeout resumes once the guest has entered the shop");
+    }
     foreach (bool dropCheckpointAck in new[] { false, true })
     {
         var toHost = new Queue<byte[]>();

@@ -22,6 +22,12 @@ ProbablyCoop 让两端运行各自的原版界面。房主验证并提交会影�
 
 遵循上述原版路径的内容可以直接走已有的同步逻辑。自定义共享玩法使用 [联机扩展接口 v1](coop-extension-api.md) 注册动作和共享状态。作者定义游戏规则与存档，ProbablyCoop 负责请求的传递、去重、房主与伙伴身份、状态恢复，以及两端扩展版本校验。接口为开发分支功能，以包含该接口的 ProbablyCoop 构建为准。
 
+## 自定义容器整理
+
+如果扩展会一次重排整个容器，使用扩展接口把整理请求交给房主，由房主核对容器内容并执行。客机上单独移动格位会与共享布局分歧。遇到这一情况，伙伴下一次拿取移位物品时会恢复已确认的位置，随后可以继续拖放。
+
+For a custom sort, submit the operation to the host through the extension API and validate the container before rearranging it. If an extension moves items only on the guest, picking up a displaced item restores the last confirmed layout. A second pickup then uses the shared positions.
+
 ## 最小回归
 
 1. 用两个相同构建的客户端和全新合作档，双方分别建房一次。确认客机能从初始快照进入，并打开与主机相同的原版控件。

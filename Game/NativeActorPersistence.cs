@@ -38,6 +38,7 @@ internal static class NativeActorPersistence
         internal NativeActorCheckpoint.Envelope Envelope;
         internal bool OpeningReady;
         internal bool Hydrated;
+        internal List<GameItem> AdvancedFilters;
         internal NativePerformance.CheckpointScope Timing;
     }
     private sealed class DecodeAttempt { internal GameItem Root; }
@@ -206,6 +207,13 @@ internal static class NativeActorPersistence
             if (__state == null) return;
             if (!__state.Hydrated || NativeActorSession.Current is not { } session)
                 throw new InvalidOperationException("Native load missed actor hydration.");
+            if (__state.AdvancedFilters != null)
+            {
+                int restored = 0;
+                foreach (var filter in __state.AdvancedFilters)
+                    if (RestoreFilterDurability(filter)) restored++;
+                if (restored > 0) Debug.Log($"[probably_coop] Restored saved durability on {restored} advanced water filter(s).");
+            }
             NativeSharedPerkEvents.RestoreMissedCommissaryIntroduction(session);
         }
         private static Exception Finalizer(LoadAttempt __state, Exception __exception)
@@ -256,6 +264,23 @@ internal static class NativeActorPersistence
             throw new InvalidOperationException("Native world and actor checkpoint changed during load.");
     }
 
+    // Native loading removes factory features before attaching saved ones. A filter
+    // can retain all four durability values but lack the feature its night callback uses.
+    private static bool RestoreFilterDurability(GameItem item)
+    {
+        if (item.FindItemFeatureByID(DurabilityHelper.DURABILITY_TAG) != null) return false;
+        var tags = item.state.dict;
+        if (!tags.TryGetValue(DurabilityHelper.DURABILITY_TAG, out var realTag) ||
+            !tags.TryGetValue(DurabilityHelper.DURABILITY_FAKE_TAG, out var fakeTag) ||
+            !tags.TryGetValue(DurabilityHelper.MAX_DURABILITY_TAG, out var maxTag) ||
+            !tags.TryGetValue(DurabilityHelper.DEFAULT_DURABILITY_TAG, out var defaultTag)) return false;
+        int real = realTag.GetInt(), fake = fakeTag.GetInt(), max = maxTag.GetInt(), original = defaultTag.GetInt();
+        if (max <= 0 || original <= 0 || real < 0 || real > max || fake < 0 || fake > max) return false;
+        item.AddItemFeature(DurabilityHelper.FeatureDurability());
+        DurabilityHelper.SetDurability(item, real, fake, max, original);
+        return true;
+    }
+
     private static List<GameItem> HydrateAndGetItems(EmporiumEntry entry)
     {
         var attempt = loading;
@@ -284,7 +309,11 @@ internal static class NativeActorPersistence
             var all = entry.GetAllItems().Concat(session.Carry.GetAllCarriedItems()).Where(item => item != null).Distinct().ToList();
             var byId = new Dictionary<int, GameItem>();
             foreach (var item in all)
+            {
                 if (item.uniqueId > 0 && !byId.TryAdd(item.uniqueId, item)) throw new InvalidOperationException("Duplicate hydrated native item identity.");
+                if (item.identifier == "water_filter_adv" && item.IsTag(DurabilityHelper.DURABILITY_TAG))
+                    (attempt.AdvancedFilters ??= new List<GameItem>()).Add(item);
+            }
             var selected = attempt.Envelope.SelectedBackpacks;
             for (int actor = 0; actor < 2; actor++)
             {

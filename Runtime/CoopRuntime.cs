@@ -194,6 +194,8 @@ internal sealed class CoopRuntime : MonoBehaviour
                 }
             }
             room.Session?.Shop.SetAuthority(shop);
+            if (inMenu && room.IsGuest)
+                room.Session?.AwaitFirstNativeShop();
             if (shop != null && room.Session != null)
             {
                 world ??= new NativeWorld(true);

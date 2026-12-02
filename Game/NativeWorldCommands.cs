@@ -31,12 +31,12 @@ internal sealed partial class NativeWorld
     private readonly byte[] moveShapeBuffer=new byte[128*128];
     private string MoveToken(GameItem item) => MoveToken(item, model.Id(item), model.Id(item.parentInventory));
     private string ReplicaMoveToken(GameItem item) => MoveToken(item, model.ReplicaId(item), model.ReplicaId(item.parentInventory));
-    private string MoveToken(GameItem item, uint id, uint parent)
+    private string MoveToken(GameItem item, uint id, uint parent, GridShape placement = null)
     {
         // Preserve the original proof exactly, while avoiding JSON/SHA allocation
         // for repeated contents/sort/transfer queries on the same unchanged item.
         int quantity=item.unitCount; bool owned=GeneralHelper.IsItemOwned(item);
-        var shape=item.modifiedShape;
+        var shape=placement ?? item.modifiedShape;
         var state=new MoveProofCache.State(id,parent,quantity,owned,
             shape.minX,shape.minY,shape.orientation,shape.flipped,shape.width,shape.height,shape.GetOutsideBounds());
         if(state.Width<0 || state.Height<0 || state.Width>128 || state.Height>128)

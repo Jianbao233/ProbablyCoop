@@ -236,6 +236,7 @@ drop_full,The destination is full. The item stays where it was.
 drop_busy,The item or target is busy. The item stays where it was.
 drop_unavailable,This item cannot be placed on or used with that target.
 drop_stale,The item or target changed. The unconfirmed move was restored.
+drop_layout_restored,This container has been restored to the host's layout. Pick up the item again.
 allow_mod_differences,Let a partner with different mods join
 decline_protocol,The two copies of this mod are too far apart to connect.
 decline_game,The two games are different versions.
@@ -397,7 +398,7 @@ opening_no_debt,Starting funds cover both careers.
 opening_debt_waived,Starting shortfall waived · {0}
 opening_debt_schedule,Starting debt {0} · Weekly rent additions {1}
 opening_partner_perks,Partner's starting perks
-opening_partner_perks_hint,Choose personal and shop perks. Shared effects and gifts are applied once.
+opening_partner_perks_hint,Personal perks affect the player who chose them. Both players share shop facilities and each shared gift is granted once.
 opening_rent_calendar,Next rent {0} (opening installment {1} · arrears {2}) · Due in {3} days\nOpening balance remaining {4}
 opening_shop_perk_conflict,These perks conflict for the shared shop: {0} / {1}. Please choose another perk.
 opening_career_conflict,These careers cannot share a shop. Please choose another career.

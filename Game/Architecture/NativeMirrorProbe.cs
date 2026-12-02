@@ -97,6 +97,8 @@ internal static partial class NativeMirrorProbe
     }
     internal static JObject ChoiceShape(GridShape shape)=>Shape(shape);
     internal static GridShapeBuilder ReadChoiceShape(JObject data)=>ReadShape(data);
+    internal static GridShapeBuilder ReadPlacementShape(JObject item) =>
+        ReadShape((JObject)item["modifiedShape"], (JObject)item["shape"]);
     private static JObject Shape(GridShape shape,JObject basis=null)
     {
         var fields=Context?.Deferred;
@@ -689,7 +691,7 @@ internal static partial class NativeMirrorProbe
         var placed=(JObject)data["modifiedShape"];
         if(positionChanged || shapeChanged && placed["cells"]?.Type==JTokenType.Boolean)
         {
-            item.modifiedShape=ReadShape(placed,(JObject)data["shape"]);
+            item.modifiedShape=ReadPlacementShape(data);
             if(NativeBackgroundQa.Enabled && verifiedInheritedShapes<64 && placed["cells"]?.Type==JTokenType.Boolean)
             {
                 var basis=(JArray)data["shape"]["cells"];
