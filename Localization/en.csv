@@ -92,6 +92,8 @@ status_joining,Joining a Steam lobby…
 status_bad_code,Invalid room code.
 status_create_failed,Could not create the room.
 status_join_failed,Could not join the room.
+diag_STEAM-101,Steam could not find this room. Ask the host to check that it is open and share a fresh room code or friend invite.
+diag_LOAD-201,The shop could not restore both players. Check the Mods used by this save and choose the last working save under Continue co-op. Include both game logs when reporting this.
 status_waiting,Room ready. Copy the code for your partner.
 status_approve,A partner is waiting for your approval.
 status_await_approval,Waiting for the host to approve.
@@ -409,3 +411,5 @@ opening_install_host_career,Install and enable the same version of the mod that 
 opening_mod_missing_match,The starting perk or career needs the same enabled Mod on both sides.
 opening_save_missing_mod,Enable the Mods this cooperative save needs and restart the game. Required Mods {0}
 sync_opening_mod_required,This save requires both players to enable the same package for {0}.
+settings_ipv4_host,Last IPv4 hosting address
+settings_ipv4_host_help,Hosting a room saves its address on this device. Enter a local IPv4 address or IPv4:port. An address alone uses an automatic port. Clear it to forget.

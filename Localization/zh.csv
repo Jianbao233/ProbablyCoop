@@ -92,6 +92,8 @@ status_joining,正在加入 Steam 大厅…
 status_bad_code,房间码无效。
 status_create_failed,无法创建房间。
 status_join_failed,无法加入房间。
+diag_STEAM-101,Steam 找不到这个房间。请房主确认房间仍开放，然后重新复制当前房间码或发送新的好友邀请。
+diag_LOAD-201,店铺载入时未能恢复双人角色。请核对存档所需的 Mod，再从「继续合作档」选择最近一次成功的存档。反馈时请附双方游戏日志。
 status_waiting,房间已创建。复制房间码给合伙人。
 status_approve,合伙人正在等待确认。
 status_await_approval,等待房主确认。
@@ -409,3 +411,5 @@ opening_install_host_career,选择职业前请先安装并启用提供「{0}」�
 opening_mod_missing_match,开局天赋或职业需要双方启用同一份 Mod。
 opening_save_missing_mod,请启用此合作档需要的 Mod 后重启游戏。缺少 {0}。
 sync_opening_mod_required,此合作档需要双方启用同一份 {0}。
+settings_ipv4_host,上次 IPv4 建房地址
+settings_ipv4_host_help,成功建房后自动保存到本机。可填本机 IPv4 或 IPv4:端口。仅填地址时自动分配端口；清空即可忘记。

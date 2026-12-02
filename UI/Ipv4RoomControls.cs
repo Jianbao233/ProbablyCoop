@@ -1,5 +1,7 @@
 using System;
+using System.Globalization;
 using System.Net;
+using ProbablyCoop.Core;
 
 namespace ProbablyCoop;
 
@@ -41,6 +43,11 @@ internal sealed class Ipv4RoomControls
             port.input.onSubmit.AddListener(_ => create());
         }
         builder.AddButton(Loc("lan_create"), create); host = builder.Last;
+        if (DirectRoomEndpoint.TryReadHostPreference(CoopSettings.LastIpv4Host, out var previousAddress, out var previousPort))
+        {
+            address.SetString(previousAddress);
+            port.SetString(previousPort);
+        }
         if (compact) builder.WithTooltip(Loc("ipv4_mapping_hint"));
         builder.End();
         if (!compact)
@@ -53,6 +60,14 @@ internal sealed class Ipv4RoomControls
     internal void AddListening(CustomUIBuilder builder)
     {
         builder.AddLabel(""); listening = builder.Last;
+    }
+
+    internal void RememberSuccessfulHost(IPEndPoint endpoint)
+    {
+        if (endpoint == null || endpoint.Address.ToString() != Address?.Trim()) return;
+        string value = endpoint.Address.ToString();
+        if (!string.IsNullOrWhiteSpace(Port)) value += ":" + endpoint.Port.ToString(CultureInfo.InvariantCulture);
+        CoopSettings.RememberIpv4Host(value);
     }
 
     internal void Refresh(bool showHost, bool showMapping, IPEndPoint endpoint)

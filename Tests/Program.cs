@@ -77,6 +77,16 @@ NativeSnapshotPageTests.Run();
 NativeCommandEnvelopeTests.Run();
 ChoiceLeaseTests.Run();
 DaySettlementTests.Run();
+Check(DirectRoomEndpoint.TryReadHostPreference("127.0.0.1:49639", out var savedAddress, out var savedPort) &&
+    savedAddress == "127.0.0.1" && savedPort == "49639" &&
+    DirectRoomEndpoint.TryReadHostPreference("192.168.10.25", out _, out savedPort) && savedPort == "" &&
+    !DirectRoomEndpoint.TryReadHostPreference("127.0.0.1:65536", out _, out _) &&
+    !DirectRoomEndpoint.TryReadHostPreference("PSI-127.0.0.1-1234-room", out _, out _),
+    "IPv4 host preferences preserve automatic ports and reject invalid values or room codes");
+Check(CoopIssueCode.SteamRoomExpired("join_failed","k_EChatRoomEnterResponseDoesntExist") &&
+    !CoopIssueCode.SteamRoomExpired("join_failed","k_EChatRoomEnterResponseFull") &&
+    !CoopIssueCode.SteamRoomExpired("closed","k_EChatRoomEnterResponseDoesntExist"),
+    "Steam classifies only a join rejected for a nonexistent room as expired");
 ActivityRequestTests.Run();
 ActivityRequestTransportTests.Run();
 QaLanRelayTests.Run();

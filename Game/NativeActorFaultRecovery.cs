@@ -10,6 +10,7 @@ namespace ProbablyCoop;
 // keeping a partly executed world open behind hundreds of input-specific guards.
 internal static class NativeActorFaultRecovery
 {
+    internal const string LoadCode = "LOAD-201";
     private static bool returning;
 
     // Call before room.Tick, native capture and any new gameplay command.
@@ -30,11 +31,26 @@ internal static class NativeActorFaultRecovery
         // callback or night from within its own stack.
         if (session.Activities.HasExecuting || session.NightActive) return true;
 
-        returning = true;
-        var failures = new List<Exception>();
         string reason = session.Failure ?? "合作状态未能完成一致性校验。";
         if (reason.Length > 1200) reason = reason.Substring(0, 1200);
         reportStop(session);
+        return LeaveWithoutSaving(scene, closeNetwork, session, reason);
+    }
+
+    internal static bool LeaveUnrestoredShop(Scene scene, PlayerStore store, Action closeNetwork)
+    {
+        if (returning || NativeGuest.Active || NativeActorSession.Current != null ||
+            scene.name != "InventoryScene" || !ReferenceEquals(store, PlayerStore.Instance)) return false;
+        var failed = NativeActorPersistence.FailedWorldLoad;
+        bool verifiedLoad = failed.HasValue && ReferenceEquals(failed.Value.Store, store);
+        if (!verifiedLoad && !CoopRun.IsRegistered(store)) return false;
+        return LeaveWithoutSaving(scene, closeNetwork, null, LoadCode);
+    }
+
+    private static bool LeaveWithoutSaving(Scene scene, Action closeNetwork, NativeActorSession session, string reason)
+    {
+        returning = true;
+        var failures = new List<Exception>();
         CoopRun.Armed = false;
         try
         {
@@ -51,7 +67,7 @@ internal static class NativeActorFaultRecovery
             foreach (var root in scene.GetRootGameObjects())
                 if (root != null) Try(() => root.SetActive(false), failures);
             Try(closeNetwork, failures);
-            Try(session.Dispose, failures);
+            if (session != null) Try(session.Dispose, failures);
             // Same no-save singleton reset ordering as NativeGuest.ReturnToMenu.
             Try(EmporiumEntry.ResetData, failures);
             Try(PlayerStore.ResetData, failures);

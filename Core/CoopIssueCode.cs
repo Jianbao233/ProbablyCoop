@@ -3,6 +3,9 @@ namespace ProbablyCoop.Core;
 // Local support codes. They are intentionally independent of packet enums.
 internal static class CoopIssueCode
 {
+    internal static bool SteamRoomExpired(string status, string detail) =>
+        status == "join_failed" && detail == "k_EChatRoomEnterResponseDoesntExist";
+
     internal static string Settlement(DaySettlement attempt) =>
         attempt.SaveFailed ? "DAY-206" :
         attempt.SaveVerified ? (attempt.MorningCompleted ? "DAY-204" : "DAY-201") :

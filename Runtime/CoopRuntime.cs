@@ -30,6 +30,8 @@ internal sealed class CoopRuntime : MonoBehaviour
     private double reloadDeadline;
     private int reloadOrigin;
     private PlayerStore checkedStore;
+    private PlayerStore awaitingActors;
+    private float awaitingActorsSince;
     private bool stopped;
     private Action captureAfterReceive;
 #if PROBABLY_COOP_GRID_QA
@@ -79,6 +81,8 @@ internal sealed class CoopRuntime : MonoBehaviour
                 if (shop != null) CloseSession();
                 NativeActorSession.Current?.Dispose();
                 checkedStore = null;
+                awaitingActors = null;
+                NativeActorPersistence.ClearWorldLoadError();
             }
             else if (returningGuest)
             {
@@ -91,17 +95,40 @@ internal sealed class CoopRuntime : MonoBehaviour
                     CloseSession();
                     return;
                 }
-                if (!PlayerStore.IsInstanceExist() || EmporiumEntry.Instance?.invElement == null) return;
+                if (!PlayerStore.IsInstanceExist()) return;
                 var player = PlayerStore.Instance;
+                var loadFailure = NativeActorPersistence.FailedWorldLoad;
+                bool failedLoad = loadFailure.HasValue && ReferenceEquals(loadFailure.Value.Store, player);
+                if (!failedLoad && EmporiumEntry.Instance?.invElement == null) return;
                 if (!ReferenceEquals(checkedStore, player) || shop != null && !shop.Matches(player))
                 {
-                    checkedStore = player;
                     if (shop != null || room?.IsGuest == true) CloseSession();
-                    if (CoopRun.IsRegistered(player))
+                    if (failedLoad || ReferenceEquals(awaitingActors, player) || CoopRun.IsRegistered(player))
                     {
+                        if (NativeActorSession.Current == null)
+                        {
+                            if (!ReferenceEquals(awaitingActors, player))
+                            {
+                                awaitingActors = player;
+                                awaitingActorsSince = Time.realtimeSinceStartup;
+                            }
+                            if (!failedLoad && Time.realtimeSinceStartup - awaitingActorsSince < 5f) return;
+                            var context = failedLoad ? "stage=native_load error=" + loadFailure.Value.Error :
+                                "stage=actor_restore reason=no_checkpoint";
+                            if (NativeActorFaultRecovery.LeaveUnrestoredShop(activeScene, player, CloseSession))
+                            {
+                                // A decoded envelope from a failed native load is not a successfully restored shop.
+                                mutationResume = null;
+                                pendingRecovery = (NativeActorFaultRecovery.LoadCode, null, context);
+                                Debug.LogWarning("[probably_coop] " + NativeActorFaultRecovery.LoadCode + " " + context);
+                            }
+                            return;
+                        }
                         NativeActorSession.EnsureForExisting(player);
                         shop = new NativeShop(player);
                     }
+                    checkedStore = player;
+                    awaitingActors = null;
                     CoopRun.Armed = false;
                 }
                 if (shop == null)

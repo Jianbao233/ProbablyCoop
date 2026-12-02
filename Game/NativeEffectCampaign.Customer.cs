@@ -28,6 +28,7 @@ internal sealed partial class NativeEffectCampaign
     private JObject commerceView;
     private NativeWorld.CustomerMotion motion, appliedMotionPhase;
     private string motionSprite = "";
+    private bool sampleCustomerArt;
     private bool commerceDirty = true, quoteDirty, pendingStart, tradeLocked, applyingCommerce;
     private bool dialogueCanAdvance;
     private int readyChoices;
@@ -60,13 +61,7 @@ internal sealed partial class NativeEffectCampaign
         if (!host) return;
         motion = phase;
         motionSequence++;
-        if (phase == NativeWorld.CustomerMotion.Approaching)
-        {
-            var client = PlayerStore.Instance.currentClientInstance?.GetClientBlueprint();
-            var actual = StoreClientMono.Instance?.image.sprite;
-            motionSprite = SpriteDict.Instance.spriteDictionary.FirstOrDefault(pair => pair.Value == actual).Key ??
-                client?.spriteName ?? "";
-        }
+        sampleCustomerArt = phase is NativeWorld.CustomerMotion.Approaching or NativeWorld.CustomerMotion.AtCounter;
         CommerceChanged();
     }
 
@@ -173,6 +168,11 @@ internal sealed partial class NativeEffectCampaign
         offer["bell"] = bellSequence;
         offer["motion"] = (int)motion;
         offer["motionSequence"] = motionSequence;
+        if (sampleCustomerArt)
+        {
+            motionSprite = NativeCustomerArt.Capture();
+            sampleCustomerArt = false;
+        }
         offer["sprite"] = motionSprite;
         offer["line"] = currentLine;
         offer["canAdvance"] = dialogueCanAdvance;
@@ -337,8 +337,7 @@ internal sealed partial class NativeEffectCampaign
             if (restoring || !leaving || !actor.IsMoving()) StoreUIManager.Instance.HideClient();
             return;
         }
-        if (SpriteDict.Instance.spriteDictionary.TryGetValue((string)value["sprite"], out var sprite))
-            actor.image.sprite = sprite;
+        actor.image.sprite = NativeCustomerArt.Resolve((string)value["sprite"]);
         StoreUIManager.Instance.DisplayClient();
         switch (phase)
         {

@@ -671,7 +671,7 @@ internal sealed partial class CoopPanel : IDisposable
         approve.SetText(string.IsNullOrEmpty(room.PartnerName) ? Loc("approve") : Loc("approve")+" "+room.PartnerName);
         decline.SetVisible(room.CanApprove);
         string detail=room.Detail.Length==0 ? "" : $" ({room.Detail})";
-        status.SetText(CoopIssueCode.DirectRoom(room.Status)!=null ? $"[{issue.Code}] {issue.Advice}" :
+        status.SetText(CoopIssueCode.DirectRoom(room.Status)!=null || CoopIssueCode.SteamRoomExpired(room.Status,room.Detail) ? $"[{issue.Code}] {issue.Advice}" :
             room.IsHost && session?.Native.SynchronizationFailed==true ? Loc("status_sync_host_failed") :
             steamJoinBusy ? Loc("status_steam_join_busy") :
             Loc(real && room.Status=="connected" ? "status_shop_connected" : "status_"+room.Status)+detail+
@@ -760,6 +760,8 @@ internal sealed partial class CoopPanel : IDisposable
 
     private (string Code,string Advice,string Context) CurrentIssue()
     {
+        if(CoopIssueCode.SteamRoomExpired(room.Status,room.Detail))
+            return ("STEAM-101",Loc("diag_STEAM-101"),"transport=steam result=room_not_found");
         if (mutationFault is { } fault)
             return (fault.Code,Loc("diag_"+fault.Code),
                 $"role=host day={StoreStation.GetDayCounter()} operation={fault.Operation} reason={fault.Reason}");
@@ -794,7 +796,7 @@ internal sealed partial class CoopPanel : IDisposable
         {
             string resume=result.Target != null ?
                 string.Format(Loc("diag_reloaded_from"),result.Target.Day) : Loc("diag_no_checkpoint");
-            string explanation = result.Code is "DAY-206" or ModExtensionActionFailure.Code or NativeActorSession.TravelFaultCode
+            string explanation = result.Code is "DAY-206" or NativeActorFaultRecovery.LoadCode or ModExtensionActionFailure.Code or NativeActorSession.TravelFaultCode
                 ? Loc("diag_" + result.Code) + " " + resume : resume;
             string context = $"role=host stopped=true recoverable_day={result.Target?.Day.ToString() ?? "none"}";
             if (result.Context != null) context += " " + result.Context;
@@ -873,6 +875,7 @@ internal sealed partial class CoopPanel : IDisposable
     {
         if(!CanConnect || string.IsNullOrWhiteSpace(ipv4.Address)) return;
         room.CreateLan(ipv4.Address, ipv4.Port);
+        ipv4.RememberSuccessfulHost(room.Ipv4HostEndpoint);
         issueCopied=false;
         nextTerminalRefresh=0;
         Refresh();

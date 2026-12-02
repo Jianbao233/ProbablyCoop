@@ -327,6 +327,7 @@ internal sealed class RoomPanel : IDisposable
     {
         if (localShopHost.HasValue || !CanConnect || string.IsNullOrWhiteSpace(ipv4.Address)) return;
         room.CreateLan(clock, ipv4.Address, ipv4.Port);
+        ipv4.RememberSuccessfulHost(room.Ipv4HostEndpoint);
         Refresh();
     }
 

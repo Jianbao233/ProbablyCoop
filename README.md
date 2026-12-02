@@ -2,7 +2,7 @@
 
 《深空当铺》（Probably Stolen）的双人合作 Mod。玩家共同经营同一家店，使用原版操作界面，各自拥有角色状态与随身物品。这个仓库也供内容 Mod 作者定位联机兼容问题和提交适配。
 
-当前工坊版本为 `0.3.5`。用 `release/0.3.5` 查看该版本的源码，`develop` 可能包含尚未发布的修复。当前原生接口基线为 Windows Steam 版 0.46D / Rev13，Steam build 26525552。两端需要相同的游戏与 ProbablyCoop 构建，测试时也请对齐内容 Mod 版本及加载顺序。
+本分支对应 ProbablyCoop `0.3.9`。在工坊中安装的玩家可以按游戏里显示的 Mod 版本选择对应的 `release/` 分支。Windows 原生接口基线为 Steam 版 0.46D / Rev13，build 26525552。两端需安装相同的游戏和 ProbablyCoop 构建。复测内容 Mod 时，请同时记录双方安装的版本和加载顺序。
 
 ## 从源码构建
 

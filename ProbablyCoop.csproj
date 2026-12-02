@@ -3,7 +3,8 @@
   <PropertyGroup>
     <AssemblyName>ProbablyCoop</AssemblyName>
     <RootNamespace>ProbablyCoop</RootNamespace>
-    <Version>0.3.8</Version>
+    <Version>0.3.9</Version>
+    <ProbablyCoopAndroidHostPreview Condition="'$(ProbablyCoopAndroidHostPreview)' == ''">true</ProbablyCoopAndroidHostPreview>
 
     <ModId>probably_coop</ModId>
     <OutDir>$(MSBuildThisFileDirectory)torelease\ProbablyCoop\</OutDir>

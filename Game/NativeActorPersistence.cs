@@ -43,6 +43,8 @@ internal static class NativeActorPersistence
     private sealed class DecodeAttempt { internal GameItem Root; }
 
     internal static PlayerStore LoadedOpeningStore => loading is { OpeningReady: true } attempt ? attempt.Store : null;
+    internal static (PlayerStore Store, string Error)? FailedWorldLoad { get; private set; }
+    internal static void ClearWorldLoadError() => FailedWorldLoad = null;
 
     [HarmonyPatch(typeof(PlayerStore), nameof(PlayerStore.SaveGame))]
     private static class SaveBoundary
@@ -182,6 +184,7 @@ internal static class NativeActorPersistence
         private static void Prefix(PlayerStore __instance, out LoadAttempt __state)
         {
             __state = null;
+            ClearWorldLoadError();
             var data=NewGameData.Instance;
             var prepared=CoopRun.TakePreparedResume(data);
             if (NativeGuest.Active || data == null) return;
@@ -209,7 +212,11 @@ internal static class NativeActorPersistence
         {
             if (__state == null) return __exception;
             __state.Timing.Dispose();
-            if (__exception != null) NativeActorSession.Current?.MarkFault(__exception);
+            if (__exception != null)
+            {
+                FailedWorldLoad = (__state.Store, __exception.GetType().Name);
+                NativeActorSession.Current?.MarkFault(__exception);
+            }
             if (ReferenceEquals(loading, __state)) loading = null;
             return __exception;
         }

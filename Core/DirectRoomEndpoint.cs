@@ -36,6 +36,18 @@ internal static class DirectRoomEndpoint
     internal static bool TryParsePort(string text, out int port) =>
         int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out port) && port is > 0 and <= 65535;
 
+    internal static bool TryReadHostPreference(string value, out string address, out string port)
+    {
+        address = port = "";
+        if (string.IsNullOrEmpty(value) || value.Length > 21) return false;
+        var fields = value.Split(':');
+        if (fields.Length > 2 || !TryParseIpv4(fields[0], out _) ||
+            fields.Length == 2 && !TryParsePort(fields[1], out _)) return false;
+        address = fields[0];
+        if (fields.Length == 2) port = fields[1];
+        return true;
+    }
+
     // A copied join contains the original room code and an optional mapped
     // endpoint on a second line. The room code and the protocol stay unchanged.
     internal static bool TryReadMappedJoin(string text, out string code, out string mapping)

@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Linq;
 using System.Reflection;
 using DG.Tweening;
 using HarmonyLib;
@@ -19,6 +18,7 @@ internal sealed partial class NativeWorld
     private double motionStarted, motionBaselineAge;
     private ulong motionBaselineSequence, motionBaselinePeer;
     private string motionSprite = "";
+    private bool sampleCustomerArt;
     private uint motionCustomer;
     private bool motionObserved;
     private ulong appliedMotion;
@@ -31,6 +31,7 @@ internal sealed partial class NativeWorld
     {
         RecordCustomerMotion(CustomerMotion.AtCounter);
         motionSprite = key;
+        sampleCustomerArt = false;
     }
 #endif
 
@@ -45,12 +46,9 @@ internal sealed partial class NativeWorld
         motionObserved = true;
         if (phase == CustomerMotion.Approaching || motionSequence == 1)
         {
-            var blueprint = PlayerStore.Instance.currentClientInstance?.GetClientBlueprint();
             motionCustomer = model.Id(PlayerStore.Instance.currentClientInstance);
-            var actual = StoreClientMono.Instance?.image.sprite;
-            motionSprite = SpriteDict.Instance.spriteDictionary.FirstOrDefault(row => row.Value == actual).Key
-                ?? blueprint?.spriteName ?? "";
         }
+        sampleCustomerArt = phase is CustomerMotion.Approaching or CustomerMotion.AtCounter;
         nextCapture = 0;
     }
 
@@ -66,6 +64,11 @@ internal sealed partial class NativeWorld
             var store = PlayerStore.Instance;
             RecordCustomerMotion(store.isClientArrived && store.currentClientInstance != null
                 ? CustomerMotion.AtCounter : CustomerMotion.Hidden);
+        }
+        if (sampleCustomerArt)
+        {
+            motionSprite = NativeCustomerArt.Capture();
+            sampleCustomerArt = false;
         }
         // Seek only when a peer joins mid-path. Established peers play the
         // original animation from its cue, with no frame-by-frame age updates.
@@ -124,7 +127,7 @@ internal sealed partial class NativeWorld
         // entry to the dictionary. Missing keys use the game's stock fallback.
         if (newAppearance)
         {
-            actor.image.sprite = SpriteDict.Instance.ShowClientSprite(sprite);
+            actor.image.sprite = NativeCustomerArt.Resolve(sprite);
             appliedMotionSprite = sprite;
         }
         StoreUIManager.Instance.DisplayClient();
