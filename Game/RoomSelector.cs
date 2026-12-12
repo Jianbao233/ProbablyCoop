@@ -93,6 +93,7 @@ internal sealed class RoomSelector : ICoopRoom
         NativeRoomPacing.Update(this);
     }
 
+    internal string IssueReturnCode() => (active as LocalRoom)?.IssueReturnCode() ?? "";
     public void Approve() => active?.Approve();
     public void Decline() => active?.Decline();
     public void SetAcceptingJoins(bool enabled) => active?.SetAcceptingJoins(enabled);

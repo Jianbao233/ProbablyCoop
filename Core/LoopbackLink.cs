@@ -16,6 +16,10 @@ internal sealed class LoopbackLink : IDisposable
     private readonly byte[] token;
     private readonly bool host;
     private readonly HMACSHA256 mac;
+    private readonly bool canIssueReturnCode;
+    private HMACSHA256 pendingReturnMac, activeReturnMac;
+    private double returnDeadline;
+    private bool disposed;
     private IPEndPoint peer;
     private readonly DirectFragments fragments = new DirectFragments();
     private readonly SentChunk[] recentChunks = new SentChunk[32];
@@ -54,6 +58,7 @@ internal sealed class LoopbackLink : IDisposable
             throw new FormatException("Invalid direct room code.");
         token = id.ToByteArray();
         bool lan = advertised != null;
+        canIssueReturnCode = host && lan && requireApproval;
         if (host && lan && !DirectRoomEndpoint.ValidHostAddress(advertised))
             throw new FormatException("Enter the IPv4 address of a LAN or VPN adapter.");
         IPAddress listenAddress = host ? advertised ?? IPAddress.Loopback : (lan ? IPAddress.Any : IPAddress.Loopback);
@@ -78,12 +83,33 @@ internal sealed class LoopbackLink : IDisposable
         if (!host) Session.Connect(now);
     }
 
-    private ReadOnlySpan<byte> Tag(byte[] datagram) => mac == null ? token :
-        mac.ComputeHash(datagram, 16, datagram.Length - 16).AsSpan(0, 16);
+    // An optional, private invitation for one rejoin. It is a bearer code, not
+    // a device identity. Never publish it as the room's normal invitation.
+    internal string IssueReturnCode(double now)
+    {
+        if (!canIssueReturnCode || disposed || peer == null || !Session.AcceptingJoins ||
+            Session.State != LinkState.Connected || double.IsNaN(now) || double.IsInfinity(now)) return "";
+        var id = Guid.NewGuid();
+        RevokeReturnCode();
+        pendingReturnMac = new HMACSHA256(id.ToByteArray());
+        returnDeadline = now + 300;
+        return $"PSI-{LocalEndpoint.Address}-{LocalEndpoint.Port.ToString(CultureInfo.InvariantCulture)}-{id:N}";
+    }
+
+    internal void RevokeReturnCode()
+    {
+        pendingReturnMac?.Dispose();
+        pendingReturnMac = null;
+    }
+
+    private ReadOnlySpan<byte> Tag(byte[] datagram, HMACSHA256 key) => key == null ? token :
+        key.ComputeHash(datagram, 16, datagram.Length - 16).AsSpan(0, 16);
 
     internal void Tick(double now,Action beforeSessionTick=null)
     {
         sendTime = now;
+        if (pendingReturnMac != null && (now >= returnDeadline || !Session.AcceptingJoins ||
+            Session.State is LinkState.JoinDeclined or LinkState.JoinClosed)) RevokeReturnCode();
         Session.ObserveNetworkPump(now);
         int count=0;
         long start=Stopwatch.GetTimestamp();
@@ -106,8 +132,11 @@ internal sealed class LoopbackLink : IDisposable
             int maximum = mac == null ? HeaderSize + Wire.MaxSize : DirectFragments.BodyOffset + DirectFragments.ChunkSize;
             if (bytes.Length < HeaderSize || bytes.Length > maximum ||
                 (mac == null && !IPAddress.IsLoopback(sender.Address)) ||
-                (peer != null && !peer.Equals(sender)) ||
-                !CryptographicOperations.FixedTimeEquals(bytes.AsSpan(0, 16), Tag(bytes))) continue;
+                (peer != null && !peer.Equals(sender))) continue;
+            bool returning = !CryptographicOperations.FixedTimeEquals(bytes.AsSpan(0, 16), Tag(bytes, activeReturnMac ?? mac));
+            // Only an unoccupied room accepts a second key, and only for an initial Hello.
+            if (returning && (peer != null || pendingReturnMac == null || bytes[16] != 0 ||
+                !CryptographicOperations.FixedTimeEquals(bytes.AsSpan(0, 16), Tag(bytes, pendingReturnMac)))) continue;
             // Count authenticated traffic from the active peer even if the
             // snapshot is missing another fragment and cannot be reassembled.
             if (Session.State == LinkState.Connected)
@@ -133,12 +162,24 @@ internal sealed class LoopbackLink : IDisposable
             }
             if (peer == null)
             {
-                if (!host || !Wire.TryDecode(payload, marker == 1, out var packet) || packet.Kind != Kind.Hello)
+                if (!host || !Wire.TryDecode(payload, marker == 1, out var packet) || packet.Kind != Kind.Hello ||
+                    packet.Serial == 0 || packet.Session != Guid.Empty || packet.Epoch != Guid.Empty)
                     continue;
+                // Use this key for all responses, including build mismatch. Keep the
+                // invitation separate until the normal admission checks succeed.
+                if (returning) activeReturnMac = new HMACSHA256(pendingReturnMac.Key);
                 peer = sender;
                 Session.Connect(now);
             }
-            if (Session.Receive(payload, marker == 1, now)) Received++;
+            bool connected = Session.State == LinkState.Connected;
+            if (!Session.Receive(payload, marker == 1, now)) continue;
+            Received++;
+            if (returning && Session.JoinPending)
+            {
+                RevokeReturnCode();
+                Session.ApproveJoin();
+            }
+            else if (!connected && Session.State == LinkState.Connected) RevokeReturnCode();
         }
         PeakDrain=Math.Max(PeakDrain,count);
         if(count>24) ExtendedDrains++;
@@ -154,6 +195,8 @@ internal sealed class LoopbackLink : IDisposable
     private void DropPeer()
     {
         peer = null;
+        activeReturnMac?.Dispose();
+        activeReturnMac = null;
         fragments.Reset();
         Array.Clear(recentChunks, 0, recentChunks.Length);
         Session.DropPeer();
@@ -197,7 +240,7 @@ internal sealed class LoopbackLink : IDisposable
 
     private bool SendDatagram(byte[] datagram)
     {
-        Tag(datagram).CopyTo(datagram);
+        Tag(datagram, activeReturnMac ?? mac).CopyTo(datagram);
         try
         {
             if (socket.Send(datagram, datagram.Length, peer) != datagram.Length) return false;
@@ -209,6 +252,8 @@ internal sealed class LoopbackLink : IDisposable
 
     public void Dispose()
     {
+        if (disposed) return;
+        disposed = true;
         if (peer != null)
         {
             var goodbye = new byte[HeaderSize];
@@ -216,6 +261,8 @@ internal sealed class LoopbackLink : IDisposable
             SendDatagram(goodbye);
         }
         socket.Dispose();
+        RevokeReturnCode();
+        activeReturnMac?.Dispose();
         mac?.Dispose();
     }
 }
