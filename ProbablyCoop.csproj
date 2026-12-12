@@ -3,7 +3,7 @@
   <PropertyGroup>
     <AssemblyName>ProbablyCoop</AssemblyName>
     <RootNamespace>ProbablyCoop</RootNamespace>
-    <Version>0.3.10</Version>
+    <Version>0.3.11</Version>
     <ProbablyCoopAndroidHostPreview Condition="'$(ProbablyCoopAndroidHostPreview)' == ''">true</ProbablyCoopAndroidHostPreview>
 
     <ModId>probably_coop</ModId>

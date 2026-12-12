@@ -63,6 +63,7 @@ internal static class ReplicaLinkTests
         CheckTooltipOrdering();
         CheckLostChunkAndAck();
         CheckFallbackSkipsReceivedPrefix();
+        CheckColdPageRepair();
         CheckSnapshotReceipt();
         CheckPinnedCheckpoint();
         Console.WriteLine("PASS replica transfer: bounded chunks, loss/reorder/duplicates, atomic apply, command dedup, epoch reset");
@@ -165,6 +166,107 @@ internal static class ReplicaLinkTests
         if(gate.Renew(.5,false) || gate.Renew(.7,true) || !gate.Renew(.71,false) ||
             gate.Accepts(back,10) || !gate.Accepts(gate.Interest,10) || gate.Renew(.75,false))
             throw new Exception("unanswered hover did not renew once at the next eligible interval");
+    }
+
+    private static void CheckColdPageRepair()
+    {
+        var chunks=new List<Packet>();
+        var replies=new List<Packet>();
+        int attempts=0;
+        bool busy=false;
+        var host=new ReplicaLink(true,(k,s,r,v,p)=>{
+            attempts++;
+            if (busy) return false;
+            chunks.Add(new Packet(k,serial:s,revision:r,value:v,payload:p)); return true;
+        });
+        var guest=new ReplicaLink(false,(k,s,r,v,p)=>{replies.Add(new Packet(k,serial:s,revision:r,value:v,payload:p));return true;});
+        var data=new byte[ReplicaLink.ChunkSize*5+19];
+        new Random(812).NextBytes(data);
+        void Start()
+        {
+            host.Reset(); guest.Reset(); chunks.Clear(); replies.Clear();
+            host.Publish(data); host.Tick(0,true); host.Tick(.02,true);
+            if (chunks.Count!=6) throw new Exception("cold page setup");
+        }
+        // The receiver can drain the network later without ticking during load.
+        Start();
+        foreach(var p in chunks.Skip(1)) guest.Receive(p);
+        chunks.Clear();
+        host.Tick(.61,true);
+        if(chunks.Count!=0) throw new Exception("premature cold probe");
+        busy=true; int before=attempts;
+        host.Tick(.70,true); host.Tick(.71,true);
+        if(attempts!=before+1) throw new Exception("cold probe ignored backpressure");
+        busy=false; host.Tick(.78,true); host.Tick(1.13,true);
+        if(chunks.Single().Value!=0 || guest.State!=null) throw new Exception("cold probe replayed other slots");
+        guest.Receive(chunks.Single());
+        if(!guest.State.SequenceEqual(data)) throw new Exception("cold repair data mismatch");
+        host.Receive(replies.Single()); chunks.Clear(); host.Tick(2.3,true);
+        if(host.Revision!=1 || chunks.Count!=0) throw new Exception("cold repair did not cancel fallback");
+
+        // A paused receiver that already finished needs only one duplicate to ACK again.
+        Start();
+        foreach(var p in chunks) guest.Receive(p);
+        replies.Clear(); chunks.Clear();
+        host.Tick(.72,true); guest.Receive(chunks.Single()); host.Receive(replies.Single());
+        if(host.Revision!=1) throw new Exception("lost ack probe failed");
+
+        // Real join trace: gap reported at .209 s, repair at .336 s, ACK
+        // lost while loading and the repeated progress arrived after 2 s.
+        Start();
+        foreach(var p in chunks.Skip(1)) guest.Receive(p);
+        guest.Tick(.209,true); host.Receive(replies.Single()); replies.Clear(); chunks.Clear();
+        host.Tick(.336,true); guest.Receive(chunks.Single()); chunks.Clear(); replies.Clear();
+        guest.Tick(1.51,true); guest.Tick(1.96,true);
+        host.Tick(2.06,true);
+        if(chunks.Count!=0) throw new Exception("full replay raced a delayed receipt");
+        host.Receive(replies.Single()); host.Tick(3.50,true);
+        if(host.Revision!=1 || chunks.Count!=0) throw new Exception("delayed progress did not commit");
+
+        // No feedback at all: the probe is not a substitute for the bounded full retry.
+        Start(); chunks.Clear(); host.Tick(.72,true); chunks.Clear();
+        host.Tick(3.04,true); host.Tick(3.08,true);
+        if(!chunks.Select(p=>p.Value).SequenceEqual(new ushort[]{0,1,2,3,4,5}))
+            throw new Exception("silent receiver never got a full retry");
+
+        // The session observes a stalled peer during scene loading. Preserve
+        // the first probe and the hard deadline even if no traffic comes back.
+        Start(); chunks.Clear();
+        host.Tick(.72,true,true);
+        for(int frame=10;frame<60;frame++) host.Tick(frame/10.0,true,true);
+        if(chunks.Single().Value!=0) throw new Exception("queued full page while receiver stalled");
+        chunks.Clear(); host.Tick(6.04,true,true); host.Tick(6.08,true,true);
+        if(chunks.Count!=6) throw new Exception("quiet peer blocked hard fallback");
+        Start();
+        foreach(var p in chunks) guest.Receive(p);
+        chunks.Clear(); host.Tick(.72,true,true); chunks.Clear();
+        host.Tick(3.05,true,true); host.Tick(3.15,true);
+        if(chunks.Count!=0) throw new Exception("no window for queued ACK on resume");
+        host.Receive(replies.Single()); host.Tick(7,true,true);
+        if(chunks.Count!=0 || host.Revision!=1) throw new Exception("late ACK did not cancel fallback");
+
+        // Immediate tail detection, but suppress duplicate hints during the RTT.
+        Start();
+        foreach(var p in chunks.Where(p=>p.Value!=2)) guest.Receive(p);
+        guest.Tick(.03,true);
+        var gap=replies.Single();
+        guest.Tick(.18,true);
+        if(gap.Value!=2 || replies.Count!=1) throw new Exception("tail hole not reported once");
+        chunks.Clear();
+        host.Receive(gap); host.Tick(2.1,true);
+        if(chunks.Single().Value!=2) throw new Exception("overdue fallback ignored precise request");
+        chunks.Clear();
+        host.Receive(gap); host.Tick(2.38,true); chunks.Clear();
+        host.Receive(gap); host.Tick(2.6,true);
+        if(!chunks.Select(p=>p.Value).SequenceEqual(new ushort[]{2,3,4,5}))
+            throw new Exception("repeated hint duplicated a chunk or starved fallback");
+
+        Start(); chunks.Clear(); host.Tick(.72,true); host.Reset(); chunks.Clear();
+        host.Publish(new byte[]{4}); host.Tick(0,true); host.Tick(.75,true);
+        if(chunks.Count!=1) throw new Exception("probe leaked into single-chunk revision");
+        host.Tick(1.1,true);
+        if(chunks.Count!=2) throw new Exception("single chunk retry changed");
+        Console.WriteLine("PASS cold page selective repair: silent guest, busy queue, lost ACK, bounded fallback, immediate and late hints, reset");
     }
 
     private static void CheckFallbackSkipsReceivedPrefix()

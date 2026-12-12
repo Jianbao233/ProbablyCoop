@@ -31,6 +31,8 @@ internal sealed partial class ReplicaLink
     private int gap=-1,sentThrough;
     private int receivedPrefix;
     private bool retryPage, lastRetrySkippedPrefix;
+    private bool pageRepairRequested, probePending, repairGraceUsed, tailReported;
+    private double passFinishedAt;
     private ulong wantProjection,appliedCommand;
     internal int RepairsSent {get;private set;}
     internal int GapsRequested {get;private set;}
@@ -143,7 +145,7 @@ internal sealed partial class ReplicaLink
         return sequence+1;
     }
 
-    internal void Tick(double now, bool connected)
+    internal void Tick(double now, bool connected, bool peerQuiet=false)
     {
         if (!connected) return;
         if (SynchronizationFailed)
@@ -161,20 +163,50 @@ internal sealed partial class ReplicaLink
             { outgoing = latest; outgoingRevision = ++sequence; sendingPage=0; StartPage(); forcePublish=false; }
             if(outgoing==null || now<chunkRetryAt) return;
             int count = ChunkCount(outgoing[sendingPage]);
-            int budget=4;
+            int budget=4, repaired=-1;
+            bool firstPass=sentThrough<count;
             if(gap>=0)
             {
-                int index=gap; gap=-1;
-                if(now<retry || index<nextChunk)
+                int index=gap; gap=-1; pageRepairRequested=true;
+                // A precise request supersedes the speculative first-chunk repair.
+                if (probePending && index>0) retry=passFinishedAt+1;
+                probePending=false;
+                if(retryPage || index<nextChunk)
                 {
                     budget--;
                     if (!TrySendChunk(index, now)) { gap=index; return; }
+                    repaired=index;
                     RepairsSent++;
+                    // Give the reply a chance to arrive even on a late tick.
+                    // Repeated requests cannot keep moving the fallback deadline.
+                    if (retryPage && !repairGraceUsed && now+0.45>retry)
+                    {
+                        retry=now+0.45;
+                        repairGraceUsed=true;
+                    }
                 }
+            }
+            if (probePending && now>=passFinishedAt+0.65 && now<retry)
+            {
+                // During scene load a guest may not tick long enough to report
+                // a hole or a lost ACK. One duplicate can recover either case.
+                if (!TrySendChunk(0, now)) return;
+                probePending=false;
+                RepairsSent++;
             }
             if(now<retry) return;
             if (retryPage)
             {
+                // Loading a scene can stop the peer's entire receive loop. Do
+                // not fill its queue with copies while even heartbeats are
+                // absent. Leave time for queued ACKs on resumption, but
+                // never depend on receiving feedback to retry a lost page.
+                double fallbackDeadline=passFinishedAt+6;
+                if (count>1 && peerQuiet && now<fallbackDeadline)
+                {
+                    retry=Math.Min(fallbackDeadline,now+0.35);
+                    return;
+                }
                 // The reported gap is the first missing chunk. Skip the
                 // confirmed prefix once, then keep a full fallback if the
                 // guest's partial page has since been discarded.
@@ -182,12 +214,26 @@ internal sealed partial class ReplicaLink
                 lastRetrySkippedPrefix = nextChunk != 0;
                 retryPage = false;
             }
-            for (int n=0;n<budget && nextChunk<count;n++,nextChunk++)
+            for (;nextChunk<count;nextChunk++)
             {
-                if(!TrySendChunk(nextChunk, now)) break;
+                // A late targeted repair can overlap this tick's fallback range.
+                if(nextChunk==repaired) continue;
+                if(budget==0 || !TrySendChunk(nextChunk, now)) break;
+                budget--;
                 sentThrough=Math.Max(sentThrough,nextChunk+1);
             }
-            if (nextChunk >= count) { nextChunk = 0; retry = now + 1; retryPage = true; }
+            if (nextChunk >= count)
+            {
+                probePending=firstPass && count>1 && !pageRepairRequested;
+                passFinishedAt=now;
+                // During a cold join the first repair, scene load and a lost
+                // ACK can overlap. Let the repeated receipt reach us before
+                // replaying the entire page. A known prefix can retry sooner.
+                retry=now+(firstPass && count>1 && receivedPrefix==0 ? 3 : 1);
+                nextChunk=0;
+                retryPage=true;
+                repairGraceUsed=false;
+            }
         }
         else
         {
@@ -232,6 +278,7 @@ internal sealed partial class ReplicaLink
         gap=-1;
         retry=0;
         retryPage=lastRetrySkippedPrefix=false;
+        pageRepairRequested=probePending=repairGraceUsed=false;
     }
     internal void FailSynchronization(NativeSyncFailure reason)
     {
@@ -257,9 +304,14 @@ internal sealed partial class ReplicaLink
     {
         if(pages==null && (Waiting || Revision==0)) return;
         double interval=pages!=null || wantProjection>appliedCommand ? 0.12 : 0.40;
-        if(progressed || nextProgress==0) { progressed=false; nextProgress=now+interval; return; }
-        if(now<nextProgress || Revision==ulong.MaxValue) return;
-        nextProgress=now+interval;
+        // At the end of the receive drain a known tail with holes merits one
+        // immediate request. Suppress repeats while that repair is in flight.
+        bool early=progressed && !tailReported && chunks!=null && chunks[chunks.Length-1];
+        if(!early && (progressed || nextProgress==0)) { progressed=false; nextProgress=now+interval; return; }
+        if((!early && now<nextProgress) || Revision==ulong.MaxValue) return;
+        progressed=false;
+        if(early) tailReported=true;
+        nextProgress=now+(early ? 0.25 : interval);
         int missing=chunks==null ? 0 : Array.IndexOf(chunks,false);
         if(missing>=0 && send(Kind.NativeProgress,Revision,Revision+1,(ushort)((receivingPage<<ChunkIndexBits)|missing),null)) GapsRequested++;
     }
@@ -406,7 +458,7 @@ internal sealed partial class ReplicaLink
         if (page<receivingPage)
         { send(Kind.NativeAck,0,assemblingRevision,(ushort)page,null); return true; }
         if (length>NativeSnapshotFrame.MaxPackedBytes-completeBytes) return RejectAssembly(NativeSyncFailure.GuestTransferBudget);
-        if (assembly==null) { assembly=new byte[length]; chunks=new bool[ChunkCount(assembly)]; }
+        if (assembly==null) { tailReported=false; assembly=new byte[length]; chunks=new bool[ChunkCount(assembly)]; }
         if (assembly.Length!=length) return false;
         if (!chunks[packet.Value])
         {

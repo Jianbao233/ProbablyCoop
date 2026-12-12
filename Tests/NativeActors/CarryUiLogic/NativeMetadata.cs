@@ -29,10 +29,18 @@ internal static class NativeMetadata
         {
             var mod = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(args[0]));
             var game = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(managed, "Assembly-CSharp.dll"));
-            Check(game.ManifestModule.ModuleVersionId == new Guid("911508a6-e0eb-4cc0-91e8-e14b16ea28d7"), "game MVID drift");
+            // Pin each fixture independently of the mod's runtime allowlist.
+            var moduleId = game.ManifestModule.ModuleVersionId.ToString("D");
+            string expectedHash = moduleId switch
+            {
+                "911508a6-e0eb-4cc0-91e8-e14b16ea28d7" => "725CB999D019DFF1FF31BED353C7F9BB8D81A7605A15DE1F80F5A3A6CF7B1D05", // 100 Rev13
+                "9b338c6b-82bc-46db-a458-3c72e76e2590" => "7736DA3FF7D3278D7EEA21E7205D1B19FEF173643C4F86CAD034C829B9997D6D", // 1.0.1.5
+                _ => null
+            };
+            Check(expectedHash != null, "unrecognized game MVID " + moduleId);
             using (var stream = File.OpenRead(game.Location))
             using (var sha = SHA256.Create())
-                Check(Convert.ToHexString(sha.ComputeHash(stream)) == "725CB999D019DFF1FF31BED353C7F9BB8D81A7605A15DE1F80F5A3A6CF7B1D05", "game binary drift");
+                Check(Convert.ToHexString(sha.ComputeHash(stream)) == expectedHash, "game binary drift for " + moduleId);
             var ui = mod.GetType("ProbablyCoop.NativeActorCarryUi", true);
             var predicate = ui.GetMethod("IsNativePanel", BindingFlags.NonPublic | BindingFlags.Static);
             var ready = ui.GetMethod("LayoutReady", BindingFlags.NonPublic | BindingFlags.Static);

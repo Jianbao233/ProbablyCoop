@@ -95,6 +95,13 @@ internal sealed class LoopbackLink : IDisposable
             var sender = new IPEndPoint(IPAddress.Any, 0);
             byte[] bytes;
             try { bytes = socket.Receive(ref sender); }
+            // Late UDP sends to a departed guest can queue many port errors
+            // ahead of a valid Hello on Windows. Each consumes one of the
+            // bounded receive attempts above, without admitting a new peer.
+            catch (SocketException ex) when (ex.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused)
+            {
+                continue;
+            }
             catch (SocketException) { break; }
             int maximum = mac == null ? HeaderSize + Wire.MaxSize : DirectFragments.BodyOffset + DirectFragments.ChunkSize;
             if (bytes.Length < HeaderSize || bytes.Length > maximum ||

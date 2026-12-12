@@ -168,6 +168,9 @@ internal sealed partial class NativeBackgroundQa
         Require(now-frontendListWaiting<2,"original recipe list did not settle: "+rows.Length+" vs "+recipes.Count);
         return false;
     }
+    private static bool NullScratchDevice =>
+        Application.isBatchMode && SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null;
+
     private bool RunNativeFrontends(ReplicaLink link,double now)
     {
         if(frontendStep==99) return true;
@@ -280,7 +283,8 @@ internal sealed partial class NativeBackgroundQa
                     "retired frontend target left an active panel or bound ghost item");
                 if(!RunScannerFrontends(link,now)) return false;
                 if(!RunStripFrontends(link,now)) return false;
-                if(!RunScratchFrontends(link,now)) return false;
+                if(NullScratchDevice) Record("SKIP native-scratcher","NullGfx cannot render scratch strokes");
+                else if(!RunScratchFrontends(link,now)) return false;
                 Record("PASS native-frontend-lifetime","authority retired real target items; guest original modals closed, target bindings released; no local save");
                 frontendStep=99; return true;
         }

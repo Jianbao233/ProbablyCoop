@@ -52,7 +52,11 @@ internal sealed partial class NativeBackgroundQa
         WaterStripUIManager.Instance.Close(); WaterStripUIManager.Instance.currentWaterContainer=null;
         foreach(var item in new[]{stripItem,stripWater,stripHostItem,stripHostWater}) item.Destroy();
         stripHostDone=true;
-        if(!stripOnly) SeedScratchFrontends();
+        if(!stripOnly)
+        {
+            if(NullScratchDevice) Record("SKIP host-native-scratcher","NullGfx cannot render scratch strokes");
+            else SeedScratchFrontends();
+        }
         Record("PASS host-native-water-strip","original test helper once, native used-strip sprite/name/value and water label shared; host original window retained independent target; fixtures removed before days/save");
     }
     private bool RunStripFrontends(ReplicaLink link,double now)

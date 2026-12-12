@@ -38,6 +38,7 @@ internal static class RoomAdmissionTests
         Check(host.State==LinkState.Connected && guest.State==LinkState.Connected,
             "pausing new joins interrupted an admitted guest");
 
+        RejoinAfterClosedPort(fingerprint);
         using var localHost=new LoopbackLink(fingerprint,0,requireApproval:true);
         using var localGuest=new LoopbackLink(fingerprint,0,localHost.Code);
         DriveUntil(()=>localGuest.Session.JoinPending && localHost.Session.JoinPending);
@@ -71,6 +72,42 @@ internal static class RoomAdmissionTests
             }
             Check(condition(),"real UDP did not reach the expected admission state");
         }
+    }
+
+    // A closed loopback UDP port can leave a reset indication per late datagram
+    // on Windows. Other platforms can legitimately deliver no errors at all.
+    private static void RejoinAfterClosedPort(byte[] fingerprint)
+    {
+        using var owner = new LoopbackLink(fingerprint, 0, bindAddress: System.Net.IPAddress.Loopback, requireApproval:true);
+        using(var first = new LoopbackLink(fingerprint, 0, owner.Code))
+        {
+            for(int i=0;i<80 && first.Session.State!=LinkState.Connected;i++)
+            {
+                double t=i*0.01;
+                first.Tick(t); owner.Tick(t);
+                if(owner.Session.JoinPending) owner.Session.ApproveJoin();
+                Thread.Sleep(3);
+            }
+            Check(first.Session.State==LinkState.Connected && owner.Session.State==LinkState.Connected,"setup for closed-port rejoin");
+        }
+        // The old client has exited but its goodbye has not been pumped yet.
+        for(int i=0;i<96;i++)
+        {
+            owner.Session.MoveCursor((ushort)i,0,true,false);
+            if((i&7)==7) Thread.Sleep(2);
+        }
+        owner.Tick(1);
+        using var second = new LoopbackLink(fingerprint, 2, owner.Code);
+        int ticks=0;
+        for(;ticks<16 && !owner.Session.JoinPending;ticks++)
+        {
+            second.Tick(2+ticks*0.02);
+            Thread.Sleep(4);
+            owner.Tick(2+ticks*0.02);
+        }
+        Check(owner.Session.JoinPending && owner.Session.State==LinkState.Handshake,
+            "new application stuck behind stale UDP errors after "+ticks+" ticks");
+        Console.WriteLine("PASS direct IPv4 rejoin after 96 late datagrams; approval pending after "+ticks+" ticks");
     }
 
     private static void Check(bool pass,string message)

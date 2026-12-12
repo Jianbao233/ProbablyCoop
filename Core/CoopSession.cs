@@ -240,7 +240,7 @@ internal sealed class CoopSession
         }
         if (pendingRequest != 0 && now >= nextRetry) SendPending(now);
         Shop.Tick(now, true);
-        Native.Tick(now, true);
+        Native.Tick(now, true, peerQuiet: host && now-lastReceive>=0.95);
     }
 
     internal void ChangeTile(int tile, double now)
