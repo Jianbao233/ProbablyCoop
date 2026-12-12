@@ -2,7 +2,11 @@
 
 《深空当铺》（Probably Stolen）的双人合作 Mod。玩家共同经营同一家店，使用原版操作界面，各自拥有角色状态与随身物品。这个仓库也供内容 Mod 作者定位联机兼容问题和提交适配。
 
-本分支对应 ProbablyCoop `0.3.11`。在工坊中安装的玩家可以按游戏里显示的 Mod 版本选择对应的 `release/` 分支。Windows 原生接口基线为 Steam 版 1.0.1.5，build 27316719，本次验证覆盖 Windows IPv4 联机。两端需安装相同的游戏和 ProbablyCoop 构建。复测内容 Mod 时，请同时记录双方安装的版本和加载顺序。
+本分支为 **0.3.11.2 移动端测试版**，适用于《深空当铺》安卓正式移植版 101-Rev5 和 Windows 1.0.1.5。两人可以在同一局域网或热点下通过 IPv4 联机，手机、平板和电脑均可当房主。双方请使用**同一个测试包**，工坊 0.3.11 与本包无法混用。
+
+**0.3.11.2 mobile test build** for Android 101-Rev5 and Windows 1.0.1.5. Either player can host over IPv4 on the same LAN or hotspot. Both players need the same test build. Workshop 0.3.11 is incompatible.
+
+[本次更新、安装与实测范围 · Changes, setup and test coverage](docs/mobile-101-rev5.md)
 
 ## 两名玩家的开局
 
@@ -21,7 +25,13 @@ dotnet run --project Tests/ProbablyCoop.Tests.csproj -c Release
 dotnet run --project Tests/NativeActors/ProbablyCoop.NativeActors.Tests.csproj -c Release -- ./torelease/ProbablyCoop/ProbablyCoop.dll
 ```
 
-将产物目录内的文件一起放入游戏的 `Mods/probably_coop/`。在原版模组菜单启用、确认权限并重启。测试请使用独立合作档或隔离游戏配置。协议离线测试与实机双端测试分别记录。
+自行编译时，请将同一次构建的产物发给双方。游戏联机会核对程序集，版本号相同的两次独立构建也可能无法配对。将产物目录内的文件一起放入游戏的 `Mods/probably_coop/`。在原版模组菜单启用、确认权限并重启。测试请使用独立合作档或隔离游戏配置。协议离线测试与实机双端测试分别记录。
+
+在安装了 PowerShell 7 的 Windows 构建机上，可额外检查移动端的角色与背包字段映射及进房判断。
+
+```powershell
+pwsh -NoProfile -File ./Tests/NativeActors/Test-MobileCandidate.ps1 -Candidate ./torelease/ProbablyCoop/ProbablyCoop.dll -Cecil "$env:PSGameDir/Probably Stolen_Data/Managed/DseCecil.dll"
+```
 
 ## 源码导航
 
