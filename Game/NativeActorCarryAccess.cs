@@ -260,6 +260,16 @@ internal static class NativeActorCarryAccess
     private static int AuditedFieldToken(FieldInfo field)
     {
 #if PROBABLY_COOP_ANDROID_HOST_PREVIEW
+        // Harmony exposes the port field by name; the audited sites use PC reference tokens.
+        if (NativePlatform.IsAuditedAndroidRuntime && NativePlatform.IsAudited101Runtime)
+            return field.Name switch
+            {
+                "<selectedBackpack>k__BackingField" => NativePlatform.IsPublicRev5 ? 0x04002823 : 0x0400281D,
+                "afterhourPocketSlotInvBackpack" => NativePlatform.IsPublicRev5 ? 0x04002827 : 0x04002821,
+                "afterhourPocketSlotInvRight" => NativePlatform.IsPublicRev5 ? 0x04002828 : 0x04002822,
+                "afterhourPocketSlotInvLeft" => NativePlatform.IsPublicRev5 ? 0x04002826 : 0x04002820,
+                _ => throw Invalid("Unmapped Android 101 field: " + field.Name),
+            };
         if (NativePlatform.IsAuditedAndroidRuntime)
             return field.Name switch
             {

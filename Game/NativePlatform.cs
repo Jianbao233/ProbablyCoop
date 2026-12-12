@@ -19,19 +19,43 @@ internal static class NativePlatform
     private static readonly System.Guid Rev4ActorMvid = new System.Guid("e3f29508-4345-4959-8823-cc6a2e414030");
     private static readonly System.Guid Rev5ActorMvid = new System.Guid("9b338c6b-82bc-46db-a458-3c72e76e2590");
 
-    internal static bool IsBetaRev4 => typeof(PlayerStore).Module.ModuleVersionId == Rev4ActorMvid;
-    internal static bool IsPublicRev5 => typeof(PlayerStore).Module.ModuleVersionId == Rev5ActorMvid;
+    private const string Rev4Sha = "852E61F38879ACC4D642EB8AD348680D494F1E21152FDEDC9D66E24E049AD2DF";
+    private const string Rev5Sha = "7736DA3FF7D3278D7EEA21E7205D1B19FEF173643C4F86CAD034C829B9997D6D";
+    private static readonly System.Guid ActorMvid = typeof(PlayerStore).Module.ModuleVersionId;
 
-    internal static string Audited101AssemblySha256 => IsPublicRev5
-        ? "7736DA3FF7D3278D7EEA21E7205D1B19FEF173643C4F86CAD034C829B9997D6D"
-        : IsBetaRev4
-            ? "852E61F38879ACC4D642EB8AD348680D494F1E21152FDEDC9D66E24E049AD2DF"
-            : "A9C1024E12FD1D37B8BFF7308564A613D15B5074943BEB1FB9355AA67ED9B2D6";
+    // IL2CPP reports the same module ID on the Rev13 and 101 ports. Match
+    // the exact PC reference assembly exposed to mods, just as joining does.
+    private static readonly System.Lazy<string> AndroidReference = new(ReadAndroidReference);
+    private static string ReadAndroidReference()
+    {
+#if PROBABLY_COOP_ANDROID_HOST_PREVIEW
+        if (ActorMvid == AndroidModule && IsAndroid)
+        {
+            try
+            {
+                using var stream = File.OpenRead(typeof(PlayerStore).Assembly.Location);
+                using var sha = System.Security.Cryptography.SHA256.Create();
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+            }
+            catch (Exception error)
+            {
+                Debug.LogWarning("[probably_coop] Android reference unavailable: " + error.GetType().Name);
+            }
+        }
+#endif
+        return null;
+    }
+
+    internal static bool IsBetaRev4 => ActorMvid == Rev4ActorMvid || AndroidReference.Value == Rev4Sha;
+    internal static bool IsPublicRev5 => ActorMvid == Rev5ActorMvid || AndroidReference.Value == Rev5Sha;
+
+    internal static string Audited101AssemblySha256 => IsPublicRev5 ? Rev5Sha : IsBetaRev4 ? Rev4Sha :
+        "A9C1024E12FD1D37B8BFF7308564A613D15B5074943BEB1FB9355AA67ED9B2D6";
 
     internal static bool IsAudited101Runtime => MatchesAudited101Module(typeof(PlayerStore).Module);
 
     internal static bool MatchesAudited101Module(System.Reflection.Module module) =>
-        module == typeof(PlayerStore).Module && (module.ModuleVersionId == BetaActorMvid || module.ModuleVersionId == Rev4ActorMvid || module.ModuleVersionId == Rev5ActorMvid);
+        module == typeof(PlayerStore).Module && (ActorMvid == BetaActorMvid || IsBetaRev4 || IsPublicRev5);
 
     internal static bool SupportsAuthorityContract => !IsAndroid || IsAuditedAndroidRuntime;
 
@@ -40,7 +64,7 @@ internal static class NativePlatform
         get
         {
 #if PROBABLY_COOP_ANDROID_HOST_PREVIEW
-            return typeof(PlayerStore).Module.ModuleVersionId == AndroidRev13Mvid && IsAndroid;
+            return AndroidReference.Value is Rev5Sha or Rev4Sha or NativeActorFieldAccess.ExpectedAssemblySha256;
 #else
             return false;
 #endif
@@ -75,7 +99,7 @@ internal static class NativePlatform
     }
 
 #if PROBABLY_COOP_ANDROID_HOST_PREVIEW
-    private static readonly Guid AndroidRev13Mvid = new Guid("c527db7b-7747-9024-2c5d-bd301285a1ae");
+    private static readonly Guid AndroidModule = new Guid("c527db7b-7747-9024-2c5d-bd301285a1ae");
     private static readonly MethodInfo Sentinel = AccessTools.Method(typeof(PlayerStore), nameof(PlayerStore.IsInstanceExist));
     private static readonly MethodInfo AfterSentinel = AccessTools.Method(typeof(NativePlatform), nameof(ObserveSentinel));
     private static Harmony authority;
