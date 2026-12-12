@@ -18,9 +18,9 @@ internal sealed class RoomPanelEntries : IDisposable
     private bool launcherHidden = PlayerPrefs.GetInt(HideLauncherPreference, 0) != 0;
     private GameObject pauseEntry;
     private TextMeshProUGUI pauseLabel;
-    private GameObject launcher;
+    private GameObject launcher, admission;
 
-    internal void Tick(bool inMenu, bool menuEntryAvailable, bool panelOpen, Action open)
+    internal void Tick(bool inMenu, bool menuEntryAvailable, bool panelOpen, Action open, bool pending = false)
     {
         var pause = inMenu ? null : StoreUIManager.Instance?.escapeUIManager;
         bool paused = pause?.menuPanel != null && pause.menuPanel.activeInHierarchy;
@@ -31,6 +31,9 @@ internal sealed class RoomPanelEntries : IDisposable
             if (pauseLabel.text != title) pauseLabel.text = title;
         }
 
+        bool showRequest = pending && !paused && !panelOpen;
+        if (showRequest && admission == null) AddRequestButton(open);
+        if (admission != null && admission.activeSelf != showRequest) admission.SetActive(showRequest);
         bool showLauncher = !launcherHidden && !menuEntryAvailable && !paused && !panelOpen;
         if (showLauncher && launcher == null) AddLauncher(open);
         if (launcher != null && launcher.activeSelf != showLauncher) launcher.SetActive(showLauncher);
@@ -73,6 +76,27 @@ internal sealed class RoomPanelEntries : IDisposable
                 return;
             }
         }
+    }
+
+    private void AddRequestButton(Action open)
+    {
+        var manager = CustomUIManager.Instance;
+        var layer = manager?.GetLayerRoot("overlay");
+        if (layer == null) return;
+        admission = manager.SpawnElement(CustomUIManager.ElementKind.Button, layer, null, "CoopPendingJoin");
+        if (admission == null) return;
+        var rect = (RectTransform)admission.transform;
+        rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 1);
+        rect.anchoredPosition = new Vector2(0, -22);
+        rect.sizeDelta = new Vector2(460, 78);
+        var label = admission.GetComponentInChildren<TextMeshProUGUI>(true);
+        label.text = ModHelper.GetLocalized("probably_coop", "mobile_review_join");
+        label.enableAutoSizing = true;
+        label.fontSizeMin = 20;
+        label.fontSizeMax = 32;
+        var button = admission.GetComponentInChildren<Button>(true);
+        button.onClick = new Button.ButtonClickedEvent();
+        button.onClick.AddListener(open.Invoke);
     }
 
     private void AddLauncher(Action open)
@@ -219,6 +243,8 @@ internal sealed class RoomPanelEntries : IDisposable
     public void Dispose()
     {
         if (pauseEntry != null) UnityEngine.Object.Destroy(pauseEntry);
+        if (admission != null) UnityEngine.Object.Destroy(admission);
+        admission = null;
         if (launcher != null) UnityEngine.Object.Destroy(launcher);
         pauseEntry = null;
         pauseLabel = null;

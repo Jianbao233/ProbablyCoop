@@ -414,3 +414,13 @@ opening_save_missing_mod,请启用此合作档需要的 Mod 后重启游戏。�
 sync_opening_mod_required,此合作档需要双方启用同一份 {0}。
 settings_ipv4_host,上次 IPv4 建房地址
 settings_ipv4_host_help,成功建房后自动保存到本机。可填本机 IPv4 或 IPv4:端口。仅填地址时自动分配端口；清空即可忘记。
+mobile_awake,联机时保持屏幕常亮
+mobile_awake_help,仅在联机房间处于前台时生效。退房或切到后台后恢复原设置。
+mobile_alert,突出显示入房申请
+mobile_alert_help,店内有人请求加入时显示快捷按钮。审批完成或申请失效后自动收起。
+mobile_check,返回游戏时检查连接
+mobile_check_help,从后台返回时立即检查当前连接，不会自动重开店铺或重复结算。
+mobile_review_join,有人申请加入 · 点击查看
+return_invite,复制一次性免审批重连码（5 分钟）
+return_invite_copied,已复制 · 仅私发给当前伙伴
+return_invite_help,持码人可免审批加入一次。5 分钟内有效，重新生成或暂停加入后作废。失效请用原房间码。

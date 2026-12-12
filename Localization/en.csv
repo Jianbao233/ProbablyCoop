@@ -414,3 +414,13 @@ opening_save_missing_mod,Enable the Mods this cooperative save needs and restart
 sync_opening_mod_required,This save requires both players to enable the same package for {0}.
 settings_ipv4_host,Last IPv4 hosting address
 settings_ipv4_host_help,Hosting a room saves its address on this device. Enter a local IPv4 address or IPv4:port. An address alone uses an automatic port. Clear it to forget.
+mobile_awake,Keep screen awake in co-op
+mobile_awake_help,Only while the room is in the foreground. Leaving the room or switching apps restores the previous timeout.
+mobile_alert,Highlight join requests
+mobile_alert_help,Show a shortcut in the shop until the request is handled or expires.
+mobile_check,Check connection on resume
+mobile_check_help,Check the current connection when returning to the game without reloading the shop or repeating settlement.
+mobile_review_join,Join request · Tap to review
+return_invite,Copy one-use auto-join code (5 min)
+return_invite_copied,Copied · Share only with your partner
+return_invite_help,Anyone with this code can rejoin once in 5 minutes. Replacing it or pausing joins cancels it. Use the normal room code if it expires.

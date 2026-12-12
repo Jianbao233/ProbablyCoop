@@ -31,7 +31,8 @@ internal sealed partial class CoopPanel : IDisposable
     private int checkpointStartFrame;
     private CustomUIElement code, roomCode, status, join, copy, leave, approve, decline, access;
     private CustomUIElement shopStatus, heading, carry, steamHint, playerNameInput, newRun, reopenOpening;
-    private CustomUIElement resumeRun, importSolo, shopResume;
+    private CustomUIElement resumeRun, importSolo, shopResume, returnCode;
+    private double returnCopiedUntil;
     private RectTransform panelBody;
     private ScrollRect panelScroll;
     private CustomUIElement lanToggle, joinFromMenu, resumeModJoin;
@@ -128,7 +129,8 @@ internal sealed partial class CoopPanel : IDisposable
             if(menuLabel.text!=title) menuLabel.text=title;
             if(originalMenuLabel!=null && menuLabel.font!=originalMenuLabel.font) menuLabel.font=originalMenuLabel.font;
         }
-        entries.Tick(inMenu, menuButton != null, window?.IsVisible == true, Open);
+        entries.Tick(inMenu, menuButton != null, window?.IsVisible == true, Open,
+            inShop && room.CanApprove && NativePlatform.IsAndroid && CoopSettings.ShowJoinAlert);
         TickCheckpointScan();
         if(joinRequestedFrame is int frame && frame!=Time.frameCount)
         {
@@ -332,6 +334,9 @@ internal sealed partial class CoopPanel : IDisposable
         builder.AddButton(Loc("opening_reopen"), () => opening.Reopen(this)); reopenOpening=builder.Last;
         builder.AddButton(Loc("pause_joins"),()=>{ room.SetAcceptingJoins(!room.AcceptingJoins); Refresh(); }); access=builder.Last;
         if (inShop) GrowShopControl(access, 23, 39);
+        builder.AddButton(Loc("return_invite"), CopyReturnCode, "coop_return_invite");
+        returnCode = builder.Last;
+        if (inShop) GrowShopControl(returnCode, 23, 46);
         if (!inShop) AddJoinApproval(builder);
         BeginSection(builder);
         saveRow=builder.CurrentContainer.gameObject;
@@ -625,6 +630,9 @@ internal sealed partial class CoopPanel : IDisposable
         var session=room.Session;
         bool real=session?.Shop.View.Active==true;
         bool justCopied=Time.realtimeSinceStartupAsDouble<copiedUntil;
+        bool canReturn = room.Ipv4HostEndpoint != null && room.AcceptingJoins && session?.State == LinkState.Connected;
+        if (!canReturn) returnCopiedUntil = 0;
+        bool copiedReturn = Time.realtimeSinceStartupAsDouble < returnCopiedUntil;
         bool steamJoinBusy=Time.realtimeSinceStartupAsDouble<steamJoinBusyUntil;
         bool showSetup=!room.HasLobby && !room.Busy;
         bool showJoin = inMenu && showSetup;
@@ -642,7 +650,7 @@ internal sealed partial class CoopPanel : IDisposable
         Vector2 available=PanelViewport();
         var endpoint = room.Ipv4HostEndpoint;
         string signature=$"{room.Status}/{room.Detail}/{room.Code}/{room.Busy}/{room.CanApprove}/"+
-            $"{room.PartnerName}/{session?.State}/{real}/{inShop}/{NativeActorCarryUi.Available}/{MapUIManager.Instance?.IsOutside}/{justCopied}/{steamJoinBusy}/{room.FriendsCanJoin}/{showMapping}"+
+            $"{room.PartnerName}/{session?.State}/{real}/{inShop}/{NativeActorCarryUi.Available}/{MapUIManager.Instance?.IsOutside}/{justCopied}/{steamJoinBusy}/{room.FriendsCanJoin}/{showMapping}/{canReturn}/{copiedReturn}"+
             $"/{joinPhase}/{joinPercentage:F3}/{joinCounters}/{joinFailureReason}/{history}/{showHistory}/{session?.Native.SynchronizationFailed}/{room.AcceptingJoins}/{showLan}/{showSaves}/{showResumeModJoin}/{issue.Code}/{opening.HasGuestDraft}/{available}";
         if(signature==displaySignature) return;
         displaySignature=signature;
@@ -665,6 +673,8 @@ internal sealed partial class CoopPanel : IDisposable
         copy.SetText(Loc(justCopied ? "code_copied" : "copy"));
         leave.SetVisible(room.HasLobby || room.Busy);
         leave.SetText(Loc(room.IsHost ? "close_room" : room.Busy ? "cancel_connection" : "leave"));
+        returnCode.SetVisible(canReturn);
+        returnCode.SetText(Loc(copiedReturn ? "return_invite_copied" : "return_invite"));
         access.SetVisible(showAccess);
         access.SetText(Loc(room.AcceptingJoins ? "pause_joins" : "resume_joins"));
         approve.SetVisible(room.CanApprove);
@@ -881,10 +891,23 @@ internal sealed partial class CoopPanel : IDisposable
         Refresh();
     }
 
+    private void CopyReturnCode()
+    {
+        if (Time.realtimeSinceStartupAsDouble < returnCopiedUntil) return;
+        var invitation = room.IssueReturnCode();
+        if (string.IsNullOrEmpty(invitation)) return;
+        GUIUtility.systemCopyBuffer = invitation;
+        copiedUntil = 0;
+        returnCopiedUntil = Time.realtimeSinceStartupAsDouble + 4;
+        if (inShop) StoreUIManager.Instance?.Notify(Loc("return_invite_help"));
+        Refresh();
+    }
+
     private void CopyRoomCode()
     {
         if(!room.IsHost || room.Code.Length==0) return;
         GUIUtility.systemCopyBuffer=room.Code;
+        returnCopiedUntil = 0;
         copiedUntil=Time.realtimeSinceStartupAsDouble+1.5;
         Refresh();
     }
