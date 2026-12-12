@@ -37,8 +37,8 @@ internal static class ActorFieldTests
     {
         Check("default disabled", () => Equal(false, NativeActorFieldAccess.IsInstalled));
         Check("native IL table matches runtime opcodes and rejects truncated operands", VerifyNativeIl);
-        Check("Rev13 native assembly MVID SHA and all 82 method operands", () => Equal(82, NativeActorFieldAccess.VerifyNativeContract()));
-        Check("whole Rev13 assembly matches both scoped actor contracts", VerifyCompleteNativeAudit);
+        Check("audited native assembly MVID, SHA and method operands", () => Equal(NativePlatform.IsAudited101Runtime ? 83 : 82, NativeActorFieldAccess.VerifyNativeContract()));
+        Check("whole game assembly matches both scoped actor contracts", VerifyCompleteNativeAudit);
         var field = typeof(PlayerStore).GetField("appraiserLevel");
         var setter = typeof(NativeActorFieldAccess).GetMethod("Set_appraiserLevel", BindingFlags.NonPublic | BindingFlags.Static);
         var getter = typeof(NativeActorFieldAccess).GetMethod("Get_appraiserLevel", BindingFlags.NonPublic | BindingFlags.Static);
@@ -152,8 +152,8 @@ internal static class ActorFieldTests
             fieldOperands += fields;
             carryOperands += carry;
         }
-        Equal(82, fieldMethods);
-        Equal(161, fieldOperands);
+        Equal(NativePlatform.IsAudited101Runtime ? 83 : 82, fieldMethods);
+        Equal(NativePlatform.IsPublicRev5 ? 163 : NativePlatform.IsBetaRev4 ? 163 : NativePlatform.IsAudited101Runtime ? 162 : 161, fieldOperands);
         Equal(6, carryMethods);
         Equal(29, carryOperands);
     }

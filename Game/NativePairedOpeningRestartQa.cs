@@ -14,6 +14,58 @@ internal sealed partial class NativeBackgroundQa
     private readonly bool verifyOpeningRestartQa = Array.IndexOf(Environment.GetCommandLineArgs(),
         "--probably-coop-qa-opening-verify-reload") >= 0;
 
+    private readonly bool registeredOpeningArchiveQa = Array.IndexOf(Environment.GetCommandLineArgs(),
+        "--probably-coop-qa-registered-opening-archive") >= 0;
+    private readonly bool registeredOpeningMissingQa = Array.IndexOf(Environment.GetCommandLineArgs(),
+        "--probably-coop-qa-registered-opening-provider-missing") >= 0;
+    private CoopRun.Checkpoint registeredOpeningSource;
+
+    private void TickRegisteredOpeningArchive(RoomSelector room, CoopPanel panel, NativeShop shop, bool inMenu)
+    {
+        const string provider = "probably_coop_extension_probe";
+        if (host && inMenu && room.IsHost && pairedStep == 0)
+        {
+            registeredOpeningSource = CoopRun.ListCheckpoints().Single(value => !value.Historical);
+            Require(registeredOpeningSource.HasActors && !registeredOpeningSource.NeedsRecovery &&
+                registeredOpeningSource.Day == 1 && registeredOpeningSource.OpeningMods?.ContainsKey(provider) == true,
+                "archived registered opening is not a verified day-one save with the required provider");
+
+            if (registeredOpeningMissingQa)
+            {
+                Require(NativeRoomModManifest.MissingOpeningMessage(registeredOpeningSource.OpeningMods)?.Contains(provider) == true,
+                    "the fixture must be missing the saved career's provider");
+                panel.Resume(registeredOpeningSource);
+                var confirmation = MainMenuUIController.Instance.confirmPanelUIManager;
+                Require(!PlayerStore.HasInstance && confirmation.panel.activeSelf &&
+                    confirmation.panel.GetComponentsInChildren<TMPro.TMP_Text>(true).Any(label => label.text.Contains(provider)),
+                    "resume did not name the required provider in the original menu");
+                var after = CoopRun.ListCheckpoints().Single(value => !value.Historical);
+                Require(after.Run == registeredOpeningSource.Run && after.Nonce == registeredOpeningSource.Nonce &&
+                    after.ImageDigest.AsSpan().SequenceEqual(registeredOpeningSource.ImageDigest),
+                    "refusing to resume rewrote the registered opening");
+                NativeOffscreenCapture.Capture("qa-registered-opening-missing-provider");
+                Record("PASS registered opening missing provider", "native menu named the required Mod and kept the archived file unchanged");
+                Finish("PASS host runtime");
+                return;
+            }
+
+            ModHelper.WriteModDataFileText("probably_coop", "qa-room.txt", room.Code);
+            pairedStep = 1;
+            panel.Resume(registeredOpeningSource);
+            return;
+        }
+        if (inMenu || room.Session?.State != LinkState.Connected ||
+            (host ? shop == null || NativeWorld.Host?.PartnerSetupRequiredForQa != false : NativeWorld.Guest?.Ready != true))
+            return;
+        if (host)
+        {
+            var checkpoint = NativeActorSession.Current?.VerifiedCheckpoint;
+            Require(checkpoint?.Run == registeredOpeningSource.Run && checkpoint.Checkpoint == registeredOpeningSource.Nonce &&
+                checkpoint.Slot == registeredOpeningSource.Slot, "native resume replaced the saved run or checkpoint");
+        }
+        CheckRegisteredOpening();
+    }
+
     private void CaptureOpeningBeforeRestart()
     {
         if (pairedStep != 3) return;

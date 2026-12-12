@@ -37,6 +37,8 @@ internal sealed partial class NativeBackgroundQa
     internal static void RememberFrontendCommand(JObject command)
     { firstFrontendCommand??=Encoding.UTF8.GetBytes(command.ToString(Formatting.None)); }
 
+    private static bool HasNativeExpeditionLog => DirectoryMaster.Has<GameItem>("expedition_log");
+
     private GameItem SeedFrontendItem(string id,string role)
     {
         var item=DirectoryMaster.Item(id); GeneralHelper.SetItemOwned(item,true);
@@ -51,12 +53,17 @@ internal sealed partial class NativeBackgroundQa
         frontendSeed=SeedFrontendItem("nutrifruit_seed","QA_FRONTEND_CLIENT_SEED");
         frontendHostSeed=SeedFrontendItem("kotton_seed","QA_FRONTEND_HOST_SEED");
         frontendTool=SeedFrontendItem("plant_analyser","QA_FRONTEND_TOOL");
-        frontendLog=SeedFrontendItem("expedition_log","QA_FRONTEND_CLIENT_LOG");
-        frontendHostLog=SeedFrontendItem("expedition_log","QA_FRONTEND_HOST_LOG");
+        if (HasNativeExpeditionLog)
+        {
+            frontendLog=SeedFrontendItem("expedition_log","QA_FRONTEND_CLIENT_LOG");
+            frontendHostLog=SeedFrontendItem("expedition_log","QA_FRONTEND_HOST_LOG");
+            frontendLog.ModifyTag("LOG_CONTENT_TAG",tag=>tag.Enable().SetString("QA guest journal/Local original frontend"));
+            frontendHostLog.ModifyTag("LOG_CONTENT_TAG",tag=>tag.Enable().SetString("QA host journal/Independent original frontend"));
+        }
+        else Record("SKIP native-expedition-log", "the loaded game has no expedition_log factory");
         frontendExchange=SeedFrontendItem("exchange_directive","QA_FRONTEND_EXCHANGE");
-        frontendLog.ModifyTag("LOG_CONTENT_TAG",tag=>tag.Enable().SetString("QA guest journal/Local original frontend"));
-        frontendHostLog.ModifyTag("LOG_CONTENT_TAG",tag=>tag.Enable().SetString("QA host journal/Independent original frontend"));
-        frontendItems=new[]{frontendChem,frontendHostChem,frontendSeed,frontendHostSeed,frontendTool,frontendLog,frontendHostLog,frontendExchange};
+        frontendItems=new[]{frontendChem,frontendHostChem,frontendSeed,frontendHostSeed,frontendTool,frontendLog,frontendHostLog,frontendExchange}
+            .Where(item=>item!=null).ToArray();
         var button=new MachineryButton("QA native frontend",()=>
         {
             if(qaMachine.IsTag(FrontendDone))
@@ -96,18 +103,23 @@ internal sealed partial class NativeBackgroundQa
             qaMachine.ModifyTag("QA_NATIVE_PLANT_RANGE",tag=>tag.Enable().SetString(plant.nutrimentRangeTMP.text));
             qaMachine.ModifyTag("QA_NATIVE_PLANT_USAGE",tag=>tag.Enable().SetString(plant.nutrientUseTMP.text));
             plant.HideUI(); plant.OpenUI(frontendHostSeed);
-            chem.OpenUI(frontendHostChem); log.OpenUI(frontendHostLog);
-            frontendTutorialStage=(int)FrontendTutorialStage.GetValue(TutorialUIManager.Instance);
-            frontendTutorial2=TutorialUIManager.Instance.tutorial2.activeSelf;
-            frontendTutorialRecorder=TutorialUIManager.Instance.tutorialRecorder.activeSelf;
-            FrontendTutorialStage.SetValue(TutorialUIManager.Instance,8);
-            frontendTutorialCalls=0; frontendTutorialAdvanced=false; frontendTutorialArmed=true;
+            chem.OpenUI(frontendHostChem);
+            if (frontendHostLog!=null)
+            {
+                log.OpenUI(frontendHostLog);
+                frontendTutorialStage=(int)FrontendTutorialStage.GetValue(TutorialUIManager.Instance);
+                frontendTutorial2=TutorialUIManager.Instance.tutorial2.activeSelf;
+                frontendTutorialRecorder=TutorialUIManager.Instance.tutorialRecorder.activeSelf;
+                FrontendTutorialStage.SetValue(TutorialUIManager.Instance,8);
+                frontendTutorialCalls=0; frontendTutorialAdvanced=false; frontendTutorialArmed=true;
+            }
             frontendHostOpened=true; qaMachine.EnableTag(FrontendArmed);
             return;
         }
         Require(chem.UIPanel.activeSelf && ReferenceEquals(chem.currentItem,frontendHostChem) &&
             plant.UIPanel.activeSelf && ReferenceEquals(plant.currentItem,frontendHostSeed) &&
-            log.UIPanel.activeSelf && FirstLogLine()=="QA host journal" && !frontendHostChem.IsTag("SELECTED_CHEM_ID_TAG"),
+            (frontendHostLog==null || (log.UIPanel.activeSelf && FirstLogLine()=="QA host journal")) &&
+            !frontendHostChem.IsTag("SELECTED_CHEM_ID_TAG"),
             "remote native frontend changed the host's independent window, bound target or machine");
         Require(ExchangeUIManager.Instance.panel.activeSelf && FrontendExchangeRows()==qaMachine.GetTagReadonly("QA_NATIVE_EXCHANGE_ROWS").GetString(),
             "remote exchange frontend changed the host's original panel");
@@ -117,17 +129,22 @@ internal sealed partial class NativeBackgroundQa
             qaMachine.EnableTag(FrontendTutorial);
         }
         if(!qaMachine.IsTag(FrontendDone)) return;
-        Require(frontendTutorialCalls==1 && frontendTutorialAdvanced,"native journal tutorial callback was not exercised");
-        frontendTutorialArmed=false;
-        chem.HideUI(); plant.HideUI(); log.CloseUI(); ExchangeUIManager.Instance.ClosePanel();
+        if (frontendHostLog!=null)
+        {
+            Require(frontendTutorialCalls==1 && frontendTutorialAdvanced,"native journal tutorial callback was not exercised");
+            frontendTutorialArmed=false;
+            log.CloseUI();
+            FrontendTutorialStage.SetValue(TutorialUIManager.Instance,frontendTutorialStage);
+            TutorialUIManager.Instance.tutorial2.SetActive(frontendTutorial2);
+            TutorialUIManager.Instance.tutorialRecorder.SetActive(frontendTutorialRecorder);
+        }
+        chem.HideUI(); plant.HideUI(); ExchangeUIManager.Instance.ClosePanel();
         PlayerStore.Instance.exchangeManager.activePromotionalBarterIds=frontendPromotionIds;
-        FrontendTutorialStage.SetValue(TutorialUIManager.Instance,frontendTutorialStage);
-        TutorialUIManager.Instance.tutorial2.SetActive(frontendTutorial2);
-        TutorialUIManager.Instance.tutorialRecorder.SetActive(frontendTutorialRecorder);
         foreach(var item in frontendItems) item.Destroy();
         frontendHostDone=true;
         SeedScannerFrontends(); OpenHostScannerFrontends();
-        Record("PASS host-native-frontends","original host recipe/plant/journal panels and targets survived all guest views and commits; original tutorial 8->9 once; fixtures retired");
+        Record("PASS host-native-frontends",frontendHostLog==null ? "original host recipe and plant panels survived all guest views and commits" :
+            "original host recipe/plant/journal panels and targets survived all guest views and commits; original tutorial 8->9 once; fixtures retired");
     }
     private GameItem FrontendItem(string tag)=>NativeWorld.Guest.Objects.Values.OfType<GameItem>().Single(item=>item.IsTag(tag));
     private static MachineryButton FrontendConfigure(GameItem item)=>(MachineryButton)
@@ -166,7 +183,7 @@ internal sealed partial class NativeBackgroundQa
                 if(!MachineReplica().IsTag(FrontendArmed)) return false;
                 frontendChem=FrontendItem("QA_FRONTEND_CLIENT_CHEM");
                 frontendSeed=FrontendItem("QA_FRONTEND_CLIENT_SEED"); frontendTool=FrontendItem("QA_FRONTEND_TOOL");
-                frontendLog=FrontendItem("QA_FRONTEND_CLIENT_LOG");
+                if (HasNativeExpeditionLog) frontendLog=FrontendItem("QA_FRONTEND_CLIENT_LOG");
                 frontendFirstRecipe=ChemFinisherRecipe.chemFinisherRecipes[0].identifier;
                 frontendSecondRecipe=ChemFinisherRecipe.chemFinisherRecipes[1].identifier;
                 ItemMouseDoubleClickHandler.current.OpenContentAction(frontendChem,new Vector2(400,240));
@@ -229,6 +246,14 @@ internal sealed partial class NativeBackgroundQa
                 var values=NativeMirrorProbe.CaptureValues(frontendSeed); plant.Refresh();
                 Require(JToken.DeepEquals(values,NativeMirrorProbe.CaptureValues(frontendSeed)),"local original plant refresh wrote shared item scalars");
                 NativeOffscreenCapture.Capture("qa-native-plant-analyser");
+                Record("PASS native-frontend-plant","original analyser opened locally and matched the host's original plant calculations");
+                if (frontendLog==null)
+                {
+                    Record("SKIP native-expedition-log", "the loaded game has no expedition_log factory");
+                    frontendCloseSerial=world.LastSubmittedUiRequest;
+                    frontendStep=11;
+                    return false;
+                }
                 frontendGuestTutorialStage=(int)FrontendTutorialStage.GetValue(TutorialUIManager.Instance);
                 frontendLog.ActivateSlotItem();
                 Require(log.UIPanel.activeSelf && FirstLogLine()=="QA guest journal" && QaWaiting(link),
@@ -246,7 +271,8 @@ internal sealed partial class NativeBackgroundQa
             case 11:
                 if(frontendEdgeStep==0) Require(!log.UIPanel.activeSelf && world.LastSubmittedUiRequest==frontendCloseSerial,"snapshot reopened a locally closed journal");
                 if(!RunFrontendEdgeCases(link,now)) return false;
-                Record("PASS native-frontend-plant-journal","original tool target/plant computation and journal text; host tutorial callback once, guest has no tutorial mutation; independent local toggle");
+                if (frontendLog!=null)
+                    Record("PASS native-frontend-plant-journal","original tool target/plant computation and journal text; host tutorial callback once, guest has no tutorial mutation; independent local toggle");
                 FrontendPrimeClick(); frontendStep=12; return false;
             case 12:
                 if(world.Objects.Values.OfType<GameItem>().Any(item=>item.IsTag(FrontendFixture))) return false;

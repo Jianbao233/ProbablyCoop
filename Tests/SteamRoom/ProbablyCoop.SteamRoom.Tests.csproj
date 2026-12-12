@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Remove="@(Reference)" />
+    <Compile Include="..\..\Core\*.cs" />
+    <Compile Include="..\..\Runtime\ICoopRoom.cs" />
+    <Compile Include="..\..\Steam\SteamRoom.cs" />
+    <Compile Include="..\..\Steam\SteamJoinInbox.cs" />
+  </ItemGroup>
+</Project>

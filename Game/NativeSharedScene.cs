@@ -373,7 +373,7 @@ internal sealed partial class NativeWorld
         TransitUI.Close();
         var panel=CustomUIManager.Instance.CreateWindow("coop_joint_trip","共同出行","meta");
         panel.AddLabel(destination=="return" ? "一起返回当铺" : "一起前往："+AfterhourLocation.Get(destination).GetTitle());
-        if(destination=="return" && EmporiumEntry.Instance.afterhourInventory.childItems.Count>0)
+        if(destination=="return" && NativeActorTravelReturn.HasLooseGroundItems(EmporiumEntry.Instance.afterhourInventory))
             panel.AddLabel(MapUIManager.Instance.Current.GetLeaveWarning());
         panel.AddLabel(NativeDayUi.ReadinessText(tripReady, !host));
         if(destination!="return")
@@ -471,6 +471,7 @@ internal sealed partial class NativeWorld
                 {
                     AccessTools.Method(typeof(DrJacksonLocation),"EnsureSheetTablet").Invoke(location,null);
                     StoreUIManager.Instance.SetClientPositionToDrJackson(); map.SetCreditDisplayPositionToDrJackson();
+                    if (host) ExpeditionCounters?.OpenMerchantPages();
                 }
             }
             else { e.HideAfterhourInv(); StoreUIManager.Instance.ResetClientPosition(); map.ResetCreditDisplayPosition(); }

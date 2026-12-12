@@ -45,12 +45,33 @@ internal static class NativeActorTravelReturn
 
     internal static void ClearGround(GameGridInventory ground, bool countsDumpedWaste)
     {
+        if (NativePlatform.IsAudited101Runtime) ParkPersistentStash(ground);
         // The original ground branch counts each waste item once.
         foreach (var item in ground.childItems.ToArray())
         {
             if (countsDumpedWaste && item.identifier == "nuclear_waste") PlayerStore.GetStoreClientData().nuclearWasteDumped++;
             ground.Expel(item);
         }
+    }
+
+    // Match the native return dialog. The stash is a fixture and does not
+    // require the player to confirm leaving loose items behind.
+    internal static bool HasLooseGroundItems(GameGridInventory ground) => ground != null &&
+        (NativePlatform.IsAudited101Runtime ? ground.childItems.Any(item => !HiddenStashHelper.IsStash(item)) :
+            ground.childItems.Count != 0);
+
+    private static void ParkPersistentStash(GameGridInventory ground)
+    {
+        var stash = ground.childItems.SingleOrDefault(HiddenStashHelper.IsStash);
+        if (stash == null) return;
+        var entry = EmporiumEntry.Instance;
+        var holder = entry?.stashHolderElement;
+        if (!ReferenceEquals(entry?.afterhourInventory, ground) || holder == null ||
+            holder.childItems.Any(HiddenStashHelper.IsStash))
+            throw new InvalidOperationException("Cannot safely park the persistent dumping-ground stash.");
+        HiddenStashHelper.Park();
+        if (!ReferenceEquals(stash.parentInventory, holder) || !holder.childItems.Contains(stash) || ground.childItems.Contains(stash))
+            throw new InvalidOperationException("The persistent dumping-ground stash was not parked.");
     }
 }
 
@@ -134,8 +155,8 @@ internal static class NativeOutingDayRules
     [HarmonyPatch]
     private static class SharedLateOpening
     {
-        private static readonly FieldInfo InstructionLabels = AccessTools.Field(typeof(CodeInstruction), "labels");
         [HarmonyPrepare] private static bool Prepare() =>
+            NativePlatform.IsAudited101Runtime ||
             NativePlatform.MatchesActorModule(typeof(PlayerStore).Module, NativeActorCarryAccess.ExpectedMvid);
 
         private static IEnumerable<MethodBase> TargetMethods()
@@ -144,23 +165,34 @@ internal static class NativeOutingDayRules
             yield return AccessTools.Method(typeof(StoreClientManager), nameof(StoreClientManager.GetNormalCustomerCount));
         }
 
-        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> source)
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> source, MethodBase __originalMethod)
         {
             var code = source.ToList();
             var flag = AccessTools.Field(typeof(HealthData), nameof(HealthData.wentToAfterhoursLastNight));
             var shortSleeper = AccessTools.Method(typeof(StartingPerk), nameof(StartingPerk.IsShortSleeper));
             int index = Enumerable.Range(0, code.Count).Single(i => code[i].LoadsField(flag));
-            if (index + 3 >= code.Count || !code[index + 2].Calls(shortSleeper) ||
+            if (index + 4 >= code.Count || !code[index + 2].Calls(shortSleeper) ||
                 (code[index + 1].opcode != OpCodes.Brfalse && code[index + 1].opcode != OpCodes.Brfalse_S) ||
                 (code[index + 3].opcode != OpCodes.Brtrue && code[index + 3].opcode != OpCodes.Brtrue_S) ||
-                !code.Skip(index + 4).Any(row => InstructionLabels.GetValue(row) is System.Collections.IList labels &&
-                    labels.Contains(code[index + 1].operand) && labels.Contains(code[index + 3].operand)))
+                code[index + 1].operand == null || code[index + 3].operand == null ||
+                !HasNativeLateOpeningEffect(code, index + 4, __originalMethod))
                 throw new InvalidOperationException("Native late opening condition changed.");
             code[index] = new CodeInstruction(code[index]) { opcode = OpCodes.Call,
                 operand = AccessTools.Method(typeof(NativeOutingDayRules), nameof(HasLateOpeningPenalty)) };
             code[index + 2] = new CodeInstruction(code[index + 2]) { opcode = OpCodes.Nop, operand = null };
             code[index + 3] = new CodeInstruction(code[index + 3]) { opcode = OpCodes.Nop, operand = null };
             return code;
+        }
+
+        private static bool HasNativeLateOpeningEffect(List<CodeInstruction> code, int index, MethodBase original)
+        {
+            if (original.DeclaringType == typeof(PlayerStore))
+                return code[index].Calls(AccessTools.Method(typeof(NightLog), nameof(NightLog.AfterhourDebuff)));
+
+            return original.DeclaringType == typeof(StoreClientManager) &&
+                index + 3 < code.Count && code[index].opcode == OpCodes.Ldloc_0 &&
+                code[index + 1].LoadsConstant(1L) && code[index + 2].opcode == OpCodes.Sub &&
+                code[index + 3].opcode == OpCodes.Stloc_0;
         }
     }
 }

@@ -34,10 +34,7 @@ internal static class RoomConnectionStatus
         if (session?.State == LinkState.Connected)
         {
             var metrics = session.Measurements;
-            var steamQuality = room.SteamQuality();
-            string latency = steamQuality is { Ping: >= 0 } steam
-                ? Loc("terminal_steam_latency", steam.Ping.ToString("N0"))
-                : Loc("terminal_latency", metrics.RoundTripMilliseconds?.ToString("N0") ?? "—");
+            string latency = Loc("terminal_latency", metrics.RoundTripMilliseconds?.ToString("N0") ?? "—");
             rows.Add(Loc("terminal_network_probes", latency,
                 metrics.TimeoutPercent is double timeout
                     ? Loc("terminal_probe_loss", timeout, metrics.CompletedProbes)
@@ -49,11 +46,6 @@ internal static class RoomConnectionStatus
             rows.Add(Loc(room.Transport is RoomSelector.TransportKind.Ipv4 or RoomSelector.TransportKind.Loopback
                 ? "terminal_udp_rates" : "terminal_network_rates",
                 metrics.UploadBytesPerSecond / 1024, metrics.DownloadBytesPerSecond / 1024));
-            if (steamQuality is { } quality)
-            {
-                rows.Add(Loc("terminal_steam_delivery", Percentage(quality.OutgoingDelivery), Percentage(quality.IncomingDelivery)));
-                if (quality.SendCapacity > 0) rows.Add(Loc("terminal_steam_capacity", quality.SendCapacity / 1024.0));
-            }
         }
         if (native != null)
         {
@@ -74,9 +66,6 @@ internal static class RoomConnectionStatus
             rows.Add(Loc("terminal_batches",complete,pages,kib));
         return (summary,string.Join("\n",rows));
     }
-
-    private static string Percentage(float delivery) => delivery >= 0 && delivery <= 1
-        ? (1 - delivery).ToString("P1", CultureInfo.CurrentCulture) : "—";
 
     private static bool TryReadCounters(string counters,out int complete,out int pages,out int kib)
     {

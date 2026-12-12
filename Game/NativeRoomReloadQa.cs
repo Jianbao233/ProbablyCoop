@@ -48,7 +48,7 @@ internal sealed partial class NativeBackgroundQa
 
     private void TickRoomReloadHost(RoomSelector room, CoopPanel panel, double now)
     {
-        Require(now - started < 95, "room reload did not finish within the isolated test window");
+        Require(now - started < (RoomClosureQa || LotteryVisitQa || LotteryDrawQa || NightEatingQa || HiddenStashQa || ShowcaseQa || ItemPingQa || ShopFacilitiesQa || InventorTradeQa || SupplierVisitQa || CassettePlaybackQa || keycardAudioQa ? 240 : 95), "native room test did not finish within the isolated test window");
         if (stage == 0)
         {
             reloadQaCheckpoint = CoopRun.ListCheckpoints().Single();
@@ -59,6 +59,18 @@ internal sealed partial class NativeBackgroundQa
             ModHelper.WriteModDataFileText("probably_coop", "qa-room.txt", room.Code);
             stage = 1;
         }
+        if (RoomClosureQa) { TickRoomClosureHost(room, panel); return; }
+        if (LotteryVisitQa) { TickLotteryVisitHost(room); return; }
+        if (LotteryDrawQa) { TickLotteryDrawHost(room); return; }
+        if (NightEatingQa) { TickNightEatingHost(room); return; }
+        if (HiddenStashQa) { TickHiddenStashHost(room); return; }
+        if (ShowcaseQa) { TickShowcaseHost(room); return; }
+        if (ItemPingQa) { TickItemPingHost(room, now); return; }
+        if (ShopFacilitiesQa) { TickShopFacilitiesHost(room); return; }
+        if (InventorTradeQa) { TickInventorTradeHost(room); return; }
+        if (SupplierVisitQa) { TickSupplierVisitHost(room); return; }
+        if (CassettePlaybackQa) { TickCassettePlaybackHost(room); return; }
+        if (MixedWaterSaleQa) { TickMixedWaterSaleHost(room, now); return; }
         if (StoryQa != StoryFixture.None) { TickStoryHost(room, now); return; }
         if (CustomerArrivalQa) { TickCustomerArrivalHost(room, now); return; }
         if (salvageAudioQa) { TickSalvageAudioHost(room, panel, now); return; }
@@ -115,13 +127,11 @@ internal sealed partial class NativeBackgroundQa
         VerifyReloadRoom(room);
         if (room.Session.WorldGeneration == 0 || room.Session.Native.FullRevision == 0) return;
         VerifyRestoredCheckpoint();
-        if (stage == 4)
-        {
-            Record("PASS host in-room checkpoint reload", "original checkpoint UI confirmation, unchanged room and disk image");
-            next = now + 3;
-            stage = 5;
-        }
-        else Finish("PASS host runtime");
+        Record("PASS host in-room checkpoint reload", "original checkpoint UI confirmation, unchanged room and disk image");
+        // The host can publish before the guest finishes its Unity scene load.
+        // Leave the room running so the supervisor can verify the guest's separate assertion.
+        Record("PASS host runtime", "checkpoint verified on the host; awaiting supervisor cleanup");
+        done = true;
     }
 
     private void TickReloadAfterDisconnect(RoomSelector room, CoopPanel panel)
@@ -215,10 +225,22 @@ internal sealed partial class NativeBackgroundQa
 
     private void TickRoomReloadGuest(RoomSelector room, double now)
     {
+        if (RoomClosureQa) { TickRoomClosureGuest(room, now); return; }
+        if (LotteryVisitQa) { TickLotteryVisitGuest(room, now); return; }
+        if (LotteryDrawQa) { TickLotteryDrawGuest(room); return; }
+        if (NightEatingQa) { TickNightEatingGuest(room); return; }
+        if (HiddenStashQa) { TickHiddenStashGuest(room, now); return; }
+        if (ShowcaseQa) { TickShowcaseGuest(room); return; }
+        if (ItemPingQa) { TickItemPingGuest(room, now); return; }
+        if (ShopFacilitiesQa) { TickShopFacilitiesGuest(room); return; }
+        if (InventorTradeQa) { TickInventorTradeGuest(room, now); return; }
+        if (SupplierVisitQa) { TickSupplierVisitGuest(room, now); return; }
+        if (CassettePlaybackQa) { TickCassettePlaybackGuest(room); return; }
+        if (MixedWaterSaleQa) { TickMixedWaterSaleGuest(room, now); return; }
         if (StoryQa != StoryFixture.None) { TickStoryGuest(room, now); return; }
         if (CustomerArrivalQa) { TickCustomerArrivalGuest(now); return; }
         if (salvageAudioQa) { TickSalvageAudioGuest(now); return; }
-        if (keycardAudioQa) { TickKeycardAudioGuest(now); return; }
+        if (keycardAudioQa) { TickKeycardAudioGuest(room, now); return; }
         Require(now - started < 95, "guest did not rehydrate the replacement world");
         if (NativeWorld.Guest?.Ready != true || room.Session?.State != LinkState.Connected) return;
         var store = PlayerStore.Instance;

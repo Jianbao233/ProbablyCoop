@@ -34,9 +34,9 @@ internal static class NativeActorPartnerSetup
     {
         var result = new Dictionary<string, PerkScope>(StringComparer.Ordinal);
         void Add(PerkScope scope, string ids) { foreach (string id in ids.Split(' ')) result.Add(id, scope); }
-        Add(PerkScope.Personal, "diplomatic intimidating colorful_character blabbermouth proficient_scavenger maimed wild_favorite wild_bad_side lucky unlucky tinkerer careful_scavenger awful_negotiator illiterate agoraphobia");
+        Add(PerkScope.Personal, "diplomatic intimidating colorful_character blabbermouth proficient_scavenger maimed wild_favorite wild_bad_side lucky unlucky tinkerer careful_scavenger awful_negotiator illiterate agoraphobia night_eating");
         Add(PerkScope.Mixed, "convict model_citizen sycophant nicotine_addiction narcotic_addiction alcohol_addiction sentinel gambling_addiction degenerative_osteoarthritis known_snitch banned_commissary short_sleeper");
-        Add(PerkScope.SharedShop, "saving bad_lease well_connected public_enemy alert sawyer_crew side_street secret_admirer blackmail minimalist ascetic welfare_program tapehead handy aug_menace hoarder makeshift_reactor working_pipes prime_real_estate vending revolution_sympathizer");
+        Add(PerkScope.SharedShop, "saving bad_lease well_connected public_enemy alert sawyer_crew side_street secret_admirer blackmail minimalist ascetic welfare_program tapehead handy aug_menace hoarder makeshift_reactor working_pipes prime_real_estate vending revolution_sympathizer secret_stash supplier_connection specialist");
         Add(PerkScope.RetiredDefinition, "loan debt unsubscribed speedy expedition_organizer");
         return result;
     }

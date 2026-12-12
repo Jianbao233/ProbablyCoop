@@ -52,7 +52,19 @@ internal static class NativeActorNightIntegration
             code = NativeActorPersistence.ReplaceOne(code,
                 AccessTools.Method(typeof(StartingPerkContent), nameof(StartingPerkContent.HandleAgoraphobiaReady)),
                 AccessTools.Method(typeof(NativeActorNightIntegration), nameof(AgoraphobiaLogs)), "native personal agoraphobia log");
-            return ReplaceOwnedEnumeration(code, 3);
+            if (NativePlatform.IsAudited101Runtime)
+                code = NativeActorPersistence.ReplaceOne(code,
+                    AccessTools.Method(typeof(StartingPerkContent), nameof(StartingPerkContent.HandleNightEating)),
+                    AccessTools.Method(typeof(NativeActorNightEating), nameof(NativeActorNightEating.Run)),
+                    "native personal night eating");
+            var instructions = code.ToList();
+            var nightItems = AccessTools.Method(typeof(PlayerStore), "FindAllNightItems", Type.EmptyTypes);
+            if (nightItems == null) return ReplaceOwnedEnumeration(instructions, 3);
+            if (instructions.Count(instruction => instruction.Calls(nightItems)) != 3)
+                throw new InvalidOperationException("Native nightly inventory passes changed.");
+            // 101 routes the three passes through FindAllNightItems and
+            // adds the parked stash there. Patch its owned-item source once.
+            return instructions;
         }
         private static Exception Finalizer(NightScope __state, Exception __exception)
         {
@@ -127,7 +139,8 @@ internal static class NativeActorNightIntegration
     {
         [HarmonyPrepare]
         private static bool Prepare() => NativePlatform.SupportsAuthorityContract &&
-            NativePlatform.MatchesActorModule(typeof(EndOfDayUIManager).Module, NativeActorCarryAccess.ExpectedMvid);
+            (NativePlatform.IsAudited101Runtime ||
+                NativePlatform.MatchesActorModule(typeof(EndOfDayUIManager).Module, NativeActorCarryAccess.ExpectedMvid));
 
         private static MethodBase TargetMethod() => ModReflect.Target(
             "EndOfDayUIManager+<>c__DisplayClass27_0", "<OnEndDayButtonClick>b__0", Type.EmptyTypes);
@@ -185,6 +198,20 @@ internal static class NativeActorNightIntegration
         if (session == null || !session.NightActive || !ReferenceEquals(session.Carry.Source, entry)) return result;
         return result.Concat(session.Carry.GetAllCarriedItems()).Distinct().ToList();
     }
+
+    private static List<GameItem> LotteryOwnedItems(EmporiumEntry entry, bool isBurglary, bool includeAfterhour)
+    {
+        var result = entry.GetAllOwnedItems(isBurglary, includeAfterhour);
+        var session = NativeActorSession.Current;
+        if (session == null || !session.NightActive || !includeAfterhour || !ReferenceEquals(session.Carry.Source, entry)) return result;
+
+        // The draw runs once under Host context. Its native inventory query already
+        // covers shared stock and Host carry; add the Partner's private carry once.
+        var seen = new HashSet<GameItem>(result);
+        foreach (var item in session.Carry.GetAllCarriedItems(NativeActorRun.Slot.Partner))
+            if (GeneralHelper.IsItemOwned(item) && seen.Add(item)) result.Add(item);
+        return result;
+    }
     private static IEnumerable<CodeInstruction> ReplaceOwnedEnumeration(IEnumerable<CodeInstruction> source, int expected)
     {
         var code = source.ToList();
@@ -205,8 +232,15 @@ internal static class NativeActorNightIntegration
     {
         private static IEnumerable<MethodBase> TargetMethods()
         {
-            yield return AccessTools.Method(typeof(MachineFridge), nameof(MachineFridge.ClearColdMarkers));
-            yield return AccessTools.Method(typeof(MachineFridge), nameof(MachineFridge.HandleColdFeatureExpiry));
+            var coldPass = AccessTools.Method(typeof(MachineFridge), "ColdPassItems", Type.EmptyTypes);
+            if (coldPass == null)
+            {
+                yield return AccessTools.Method(typeof(MachineFridge), nameof(MachineFridge.ClearColdMarkers));
+                yield return AccessTools.Method(typeof(MachineFridge), nameof(MachineFridge.HandleColdFeatureExpiry));
+            }
+            else yield return coldPass;
+            var nightItems = AccessTools.Method(typeof(PlayerStore), "FindAllNightItems", Type.EmptyTypes);
+            if (nightItems != null) yield return nightItems;
             yield return AccessTools.Method(typeof(HopperHelper), nameof(HopperHelper.RunWindow));
             yield return AccessTools.Method(typeof(HopperHelper), nameof(HopperHelper.FindOutlet));
             yield return AccessTools.Method(typeof(HopperHelper), nameof(HopperHelper.FindIntakesOf));
@@ -224,5 +258,17 @@ internal static class NativeActorNightIntegration
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> source) => NativeActorPersistence.ReplaceOne(source,
             AccessTools.Method(typeof(EmporiumEntry), nameof(EmporiumEntry.GetAllItems)),
             AccessTools.Method(typeof(NativeActorNightIntegration), nameof(NightAllItems)), "native timed item maintenance");
+    }
+
+    [HarmonyPatch(typeof(LotteryHelper), nameof(LotteryHelper.OnDrawWiningNumber))]
+    private static class LotteryOwnedEnumeration
+    {
+        [HarmonyPrepare] private static bool Prepare() => NativePlatform.SupportsAuthorityContract &&
+            (NativePlatform.IsAudited101Runtime ||
+                NativePlatform.MatchesActorModule(typeof(PlayerStore).Module, NativeActorCarryAccess.ExpectedMvid));
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> source) => NativeActorPersistence.ReplaceOne(source,
+            AccessTools.Method(typeof(EmporiumEntry), nameof(EmporiumEntry.GetAllOwnedItems), new[] { typeof(bool), typeof(bool) }),
+            AccessTools.Method(typeof(NativeActorNightIntegration), nameof(LotteryOwnedItems)), "cooperative lottery ownership enumeration");
     }
 }

@@ -222,7 +222,7 @@ internal sealed partial class NativeEffectCampaign
         transitionWindow = null;
     }
 
-    private static bool HasItemsOnGround() => EmporiumEntry.Instance.afterhourInventory.childItems.Count != 0;
+    private static bool HasItemsOnGround() => NativeActorTravelReturn.HasLooseGroundItems(EmporiumEntry.Instance.afterhourInventory);
 
     private static string LeaveWarning()
     {

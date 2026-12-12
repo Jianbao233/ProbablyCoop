@@ -47,8 +47,6 @@ internal sealed class RoomSelector : ICoopRoom
         (connection.State == LinkState.Waiting ||
             (connection.State == LinkState.Connected && connection.Native.FullRevision != 0));
     internal bool FriendsCanJoin => active is SteamRoom steam && steam.FriendsCanJoin;
-    internal (int Ping, float IncomingDelivery, float OutgoingDelivery, int SendCapacity)? SteamQuality() =>
-        (active as SteamRoom)?.ConnectionQuality();
     public int Sent => active?.Sent ?? 0;
     public int Received => active?.Received ?? 0;
     public event Action<Packet> RemoteCursor;

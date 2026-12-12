@@ -1076,12 +1076,8 @@ internal sealed partial class NativeWorld
         using var actorScope=EnterPartnerOperation();
         var store=PlayerStore.Instance; var blueprint=store.currentClientInstance?.GetClientBlueprint();
         var data=new JObject { ["client"]=blueprint==null ? 0 : model.Id(blueprint), ["blueprint"]=CaptureClient(blueprint),
-            ["cash"]=store.playerCash,["bargain"]=CaptureBargain(), ["items"]=new JArray(EmporiumEntry.Instance.backInvinvElement.childItems.Select(i=>new JObject {
-                ["id"]=model.Id(i),["owned"]=GeneralHelper.IsItemOwned(i),["count"]=i.unitCount,["price"]=i.GetNegociatedValue(),
-                // A callback's decision can change without any serialized client
-                // field or price changing. Bind the quote to its eligible set too.
-                ["buying"]=blueprint?.IsClientBuyingThisItem(i)==true,["refusing"]=blueprint?.IsClientRefusingItem(i)==true,
-                ["canExpose"]=blueprint?.CanClientExposeAnyFeatureDeep(i)==true })) };
+            ["cash"]=store.playerCash,["bargain"]=CaptureBargain(), ["items"]=new JArray(EmporiumEntry.Instance.backInvinvElement.childItems
+                .Select(item=>CaptureTradeItemProof(model.Id(item),item,item.GetNegociatedValue(),blueprint))) };
         // Native offer cycling replaces the front-counter rewards even when
         // the selected index returns to its old value. An earlier acceptance
         // must not buy a different set of native entities under the same token.
@@ -1093,6 +1089,14 @@ internal sealed partial class NativeWorld
         }
         using var sha=SHA256.Create(); return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(data.ToString(Formatting.None))));
     }
+
+    private static JObject CaptureTradeItemProof(uint id,GameItem item,long price,StoreClient client)=>new JObject {
+        ["id"]=id,["owned"]=GeneralHelper.IsItemOwned(item),["count"]=item.unitCount,["price"]=price,
+        // Beta bulk sale excludes pinned items before consulting the buyer. Bind
+        // the quote to both decisions so it cannot sell a newly unpinned item.
+        ["pinned"]=ItemPinHelper.IsPinned(item),["buying"]=client?.IsClientBuyingThisItem(item)==true,
+        ["refusing"]=client?.IsClientRefusingItem(item)==true,["canExpose"]=client?.CanClientExposeAnyFeatureDeep(item)==true };
+
     internal bool RequestTrade(string action)
     {
         if(host || !Ready) return false;
@@ -1338,6 +1342,8 @@ internal static class NativeReplicaTooltip
 {
     private sealed class Pair { internal RichText Normal,Advanced; }
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GameItemElement,Pair> entries=new System.Runtime.CompilerServices.ConditionalWeakTable<GameItemElement,Pair>();
+    private static readonly MethodInfo FaucetSource = AccessTools.Method(typeof(WaterHelper), "IsFaucetOnGutterflow", Type.EmptyTypes);
+    private static readonly MethodInfo RefreshFaucetDescription = AccessTools.Method(typeof(WaterHelper), "RefreshFaucetDescription", Type.EmptyTypes);
     internal static bool Has(GameItemElement item) => entries.TryGetValue(item,out _);
     internal static void Bind(GameItemElement item,RichText normal,RichText advanced)
     { entries.Remove(item); entries.Add(item,new Pair { Normal=normal,Advanced=advanced }); }
@@ -1349,11 +1355,27 @@ internal static class NativeReplicaTooltip
     { private static bool Prefix(GameItemElement __instance,ref RichText __result) => Read(__instance,true,ref __result); }
     private static bool Read(GameItemElement item,bool advanced,ref RichText result)
     {
-        if(NativeMirrorProbe.UsesLocalLabelerText(item.identifier)) return true;
+        if(NativeMirrorProbe.UsesLocalLabelerText(item.identifier) || UseLocalFaucetTooltip(item)) return true;
         if((!NativeGuest.Active && !NativeLocalItemChooser.Owns(item)) || !entries.TryGetValue(item,out var pair)) return true;
         NativeWorld.Guest?.ObserveTooltip(item);
         result=NativeWorld.Guest?.CurrentFastTooltip(item,advanced) ?? (advanced ? pair.Advanced : pair.Normal);
         return false;
+    }
+
+    private static bool UseLocalFaucetTooltip(GameItemElement item)
+    {
+        if (!NativeGuest.Active || item.identifier != "faucet" || FaucetSource == null || RefreshFaucetDescription == null ||
+            !ReferenceEquals(EmporiumEntry.Instance?.faucet, item) || !EmporiumEntry.IsWaterTapUnlocked()) return false;
+
+        // The upgrade flags and selected source are already projected by the
+        // shop state. Derive the hover text from that state in the local locale.
+        string title = LocHelper.GetLocalizedOrDefault("Item", "item_faucet_name", item.name);
+        if (item.name != title) item.name = title;
+        bool gutterflow = (bool)FaucetSource.Invoke(null, null);
+        string caption = LocHelper.GetLocalizedMechanic(gutterflow ? "mech_gutterflow_tap" : "mech_rustwater_tap");
+        if (item.shortDescription != caption || item.IsTag("IS_TOOLTIP_DISABLED_TAG"))
+            RefreshFaucetDescription.Invoke(null, null);
+        return true;
     }
 }
 

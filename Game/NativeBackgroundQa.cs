@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using HarmonyLib;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -130,9 +132,14 @@ internal sealed partial class NativeBackgroundQa
         }
 #endif
         int profile = Array.IndexOf(args,"--probably-coop-qa-profile-checkpoint");
-        if(profile>=0 && (Application.isBatchMode || !NativePerformance.Profiling || seconds<30 ||
-            profile+1>=args.Length || !int.TryParse(args[profile+1],out runner.profileCheckpointSlot) || runner.profileCheckpointSlot<0))
-            throw new ArgumentException("Checkpoint profiling requires a rendered isolated QA pair, slot and duration");
+        if(profile>=0)
+        {
+            if(profile+1>=args.Length || !int.TryParse(args[profile+1],out runner.profileCheckpointSlot) ||
+                runner.profileCheckpointSlot<0)
+                throw new ArgumentException("Checkpoint verification requires an isolated QA slot");
+            if(!SynchronizationProfile && (Application.isBatchMode || !NativePerformance.Profiling || seconds<30))
+                throw new ArgumentException("Checkpoint profiling requires a rendered isolated QA pair and duration");
+        }
         int dense = Array.IndexOf(args,"--probably-coop-qa-dense-items");
         if(dense >= 0 && (dense+1 >= args.Length || seconds < 30 ||
             !int.TryParse(args[dense+1],out runner.denseCount) || runner.denseCount is < 1 or > 96))
@@ -768,9 +775,18 @@ internal sealed partial class NativeBackgroundQa
         if(profileReadyAt!=0) return;
         var stock=EmporiumEntry.Instance.invElement;
         int total=GraphUtils.FindAllChildrenType<GameItem>(stock).Count();
-        if(!authority) Require(NativeWorld.Guest.AuditProjection(out var detail),detail);
+        if(!authority)
+        {
+            Require(NativeWorld.Guest.AuditProjection(out var detail),detail);
+            Record("PASS join-stock-projection", detail);
+        }
+        var all=EmporiumEntry.Instance.GetAllItems();
+        var itemLines=all.Select(item=>$"{item.identifier}|{item.unitCount}").OrderBy(line=>line,StringComparer.Ordinal);
+        using var sha=SHA256.Create();
+        string digest=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(string.Join("\n",itemLines)))).Replace("-","");
         Record("PASS join-stock",$"day={StoreStation.Instance.dayCounter} stock={total} top={stock.childItems.Count} " +
-            $"pages={room.Session.Native.FullSnapshot.Count} bytes={room.Session.Native.FullSnapshot.Bytes}");
+            $"pages={room.Session.Native.FullSnapshot.Count} bytes={room.Session.Native.FullSnapshot.Bytes} " +
+            $"total={all.Count} units={all.Sum(item=>(long)item.unitCount)} sha={digest}");
         profileReadyAt=Time.realtimeSinceStartupAsDouble;
     }
 

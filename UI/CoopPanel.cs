@@ -1175,6 +1175,17 @@ internal sealed partial class CoopPanel : IDisposable
     }
 
     internal void QaOpenInShopPanel() => Open();
+
+    internal void QaConfirmRoomClosure(bool accept)
+    {
+        Open();
+        leave.button.onClick.Invoke();
+        var confirm = StoreUIManager.Instance.confirmPanelUIManager;
+        if (!confirm.panel.activeInHierarchy) throw new InvalidOperationException("Missing close-room confirmation.");
+        if (accept) confirm.OnYesClick();
+        else confirm.OnNoClick();
+    }
+
     internal void QaOpenConnectionDetails()
     {
         window?.Hide();

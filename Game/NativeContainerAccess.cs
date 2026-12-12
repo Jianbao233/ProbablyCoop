@@ -7,8 +7,12 @@ namespace ProbablyCoop;
 
 internal static class NativeContainerAccess
 {
+    internal static bool IsHiddenStash(GameItem item) =>
+        item?.identifier == HiddenStashHelper.IDENTIFIER && NativePlatform.IsAudited101Runtime && HiddenStashHelper.IsStash(item);
+
     internal static bool IsSealed(GameItem item) =>
-        item!=null && item.IsTag(LockHelper.LOCKED_CONTAINER_TAG) && item.GetTagReadonly(LockHelper.LOCK_STATUS).GetBool();
+        item != null && ((item.IsTag(LockHelper.LOCKED_CONTAINER_TAG) && item.GetTagReadonly(LockHelper.LOCK_STATUS).GetBool()) ||
+            (IsHiddenStash(item) && !HiddenStashHelper.IsRepaired(item)));
 
     internal static bool BehindLock(GameInventory inventory)
     {
@@ -45,13 +49,19 @@ internal static class ReplicaLockedContainerWindow
     private static bool Prefix(PixelWindow __instance,ref PixelWindow __result)
     {
         if(!NativeGuest.Active) return true;
+        GameItem unlootedStash = null;
         foreach(var owner in __instance.parentItems)
         {
-            if(!NativeContainerAccess.BehindLock(owner.parentInventory) &&
-                (!ReferenceEquals(owner.contentWindow,__instance) || !NativeContainerAccess.IsSealed(owner))) continue;
-            __result=__instance;
-            return false;
+            bool isContent = ReferenceEquals(owner.contentWindow, __instance);
+            if (NativeContainerAccess.BehindLock(owner.parentInventory) || isContent && NativeContainerAccess.IsSealed(owner))
+            {
+                __result = __instance;
+                return false;
+            }
+            if (isContent && NativeContainerAccess.IsHiddenStash(owner) && !owner.IsTag(HiddenStashHelper.LOOTED_TAG))
+                unlootedStash = owner;
         }
+        if (unlootedStash != null) NativeWorld.Guest?.RequestItem(unlootedStash, "activate");
         return true;
     }
 }

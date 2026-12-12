@@ -12,7 +12,8 @@ internal static class NativeSharedPerkEvents
     private const string CommissaryBan = "banned_commissary";
 
     private static bool PrepareAuthority() => NativePlatform.SupportsAuthorityContract &&
-        NativePlatform.MatchesActorModule(typeof(PlayerStore).Module, NativeActorCarryAccess.ExpectedMvid);
+        (NativePlatform.IsAudited101Runtime ||
+            NativePlatform.MatchesActorModule(typeof(PlayerStore).Module, NativeActorCarryAccess.ExpectedMvid));
 
     private static bool HasPerk(IEnumerable<StartingPerk> perks, string id)
     {
@@ -42,6 +43,17 @@ internal static class NativeSharedPerkEvents
             HasPerk(session.Run.Partner.startingPerks, CommissaryBan);
     }
 
+    private static bool ShopHasGamblingAddiction()
+    {
+        var session = NativeActorSession.Current;
+        if (session == null || session.Run.CurrentActor == NativeActorRun.Slot.Host)
+            return StartingPerk.IsGamblingAddiction();
+
+        // A guest can finish the dialogue that stocks the shared counter.
+        // Only the host's perk can authorize spending the shared till automatically.
+        using (session.Enter(NativeActorRun.Slot.Host)) return StartingPerk.IsGamblingAddiction();
+    }
+
     internal static void RestoreMissedCommissaryIntroduction(NativeActorSession session)
     {
         var store = session.Store;
@@ -55,6 +67,17 @@ internal static class NativeSharedPerkEvents
             // introduction. Restore access without replaying starter gifts.
             store.isStampIntroduced = true;
         }
+    }
+
+    [HarmonyPatch(typeof(StartingPerkContent), nameof(StartingPerkContent.HandleGamblingAddictionItemAdded))]
+    private static class GamblingStockPurchase
+    {
+        [HarmonyPrepare] private static bool Prepare() => PrepareAuthority();
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> source) =>
+            NativeActorPersistence.ReplaceOne(source,
+                AccessTools.Method(typeof(StartingPerk), nameof(StartingPerk.IsGamblingAddiction)),
+                AccessTools.Method(typeof(NativeSharedPerkEvents), nameof(ShopHasGamblingAddiction)), "shared automatic gambling purchase");
     }
 
     // Suppliers and gifts are shared. Health and the effect of an injection

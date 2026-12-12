@@ -38,7 +38,7 @@ internal static class NativeActorPersistence
         internal NativeActorCheckpoint.Envelope Envelope;
         internal bool OpeningReady;
         internal bool Hydrated;
-        internal List<GameItem> AdvancedFilters;
+        internal List<GameItem> WaterFilters;
         internal NativePerformance.CheckpointScope Timing;
     }
     private sealed class DecodeAttempt { internal GameItem Root; }
@@ -82,7 +82,8 @@ internal static class NativeActorPersistence
     private static class PreserveVerifiedHistory
     {
         private static bool Prepare() => NativePlatform.SupportsAuthorityContract &&
-            NativePlatform.MatchesActorModule(typeof(SaveFiles).Module, NativeActorCarryAccess.ExpectedMvid);
+            (NativePlatform.IsAudited101Runtime ||
+                NativePlatform.MatchesActorModule(typeof(SaveFiles).Module, NativeActorCarryAccess.ExpectedMvid));
 
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> source)
         {
@@ -128,7 +129,7 @@ internal static class NativeActorPersistence
             store.modData.TryGetValue(NativeEffectCampaign.SaveKey, out var schema) && schema == NativeEffectCampaign.SaveSchema)
             NativeInventoryPilot.ActiveCampaign.StoreIdentityWatermarks(store);
         var carried = new HashSet<GameItem>(session.Carry.GetAllCarriedItems());
-        var shared = session.Carry.Source.GetAllItems().Where(item => item != null && !carried.Contains(item) && item.uniqueId > 0)
+        var shared = SharedSaveItems(session.Carry.Source).Where(item => item != null && !carried.Contains(item) && item.uniqueId > 0)
             .Select(item => item.uniqueId).ToArray();
         var roots = new JArray();
         var selected = new JArray();
@@ -151,11 +152,22 @@ internal static class NativeActorPersistence
         ValidatePartnerSetup(partnerSetup, session.Run.Run);
         var value = NativeActorCheckpoint.Create(session.Run.Run, store.saveSlotId, StoreStation.Instance.dayCounter,
             session.Run.CapturePersonalCheckpoint(), roots, selected, shared, partnerSetup,
-            NativeActorCheckpoint.ReadOpeningMods(store.modData));
+            NativeActorCheckpoint.ReadOpeningMods(store.modData), session.PartnerNightEatingBalance);
         attempt.Pending = new NativeActorCheckpoint.Pending(store, value.Day, value, () =>
             ReferenceEquals(NativeActorSession.Current, session) && session.CanCommit &&
             (CoopRun.IsCreating(store) || CoopRun.IsRegistered(store)) && StoreStation.Instance.dayCounter == value.Day);
     }
+
+    internal static IEnumerable<GameItem> SharedSaveItems(EmporiumEntry entry)
+    {
+        var main = entry.GetAllItems();
+        // The original save separately encodes the native holder. Do not
+        // include the parked stash in gameplay queries or its normal projection.
+        return NativePlatform.IsAudited101Runtime ? main.Concat(ParkedStashItems()) : main;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static List<GameItem> ParkedStashItems() => HiddenStashHelper.GetParkedItems();
 
     // Called by both the native SaveGame postfix and the existing night receipt
     // gate. The pending write is read back exactly once regardless of patch order.
@@ -207,12 +219,12 @@ internal static class NativeActorPersistence
             if (__state == null) return;
             if (!__state.Hydrated || NativeActorSession.Current is not { } session)
                 throw new InvalidOperationException("Native load missed actor hydration.");
-            if (__state.AdvancedFilters != null)
+            if (__state.WaterFilters != null)
             {
                 int restored = 0;
-                foreach (var filter in __state.AdvancedFilters)
+                foreach (var filter in __state.WaterFilters)
                     if (RestoreFilterDurability(filter)) restored++;
-                if (restored > 0) Debug.Log($"[probably_coop] Restored saved durability on {restored} advanced water filter(s).");
+                if (restored > 0) Debug.Log($"[probably_coop] Restored saved durability on {restored} water filter(s).");
             }
             NativeSharedPerkEvents.RestoreMissedCommissaryIntroduction(session);
         }
@@ -281,6 +293,21 @@ internal static class NativeActorPersistence
         return true;
     }
 
+    // Saved items and native previews can have a durability tag before the
+    // corresponding feature is available. Preserve the rest of the tooltip
+    // when there is no discovered feature to display.
+    [HarmonyPatch(typeof(DurabilityHelper), nameof(DurabilityHelper.CreateIngotTooltip))]
+    private static class DurabilityTooltip
+    {
+        private static bool Prepare() => NativePlatform.IsAudited101Runtime;
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> source) =>
+            ReplaceOne(source, AccessTools.Method(typeof(ItemFeature), nameof(ItemFeature.IsFeatureDiscovered)),
+                AccessTools.Method(typeof(DurabilityTooltip), nameof(IsDiscovered)), "native durability tooltip");
+
+        private static bool IsDiscovered(ItemFeature feature) => feature?.IsFeatureDiscovered() == true;
+    }
+
     private static List<GameItem> HydrateAndGetItems(EmporiumEntry entry)
     {
         var attempt = loading;
@@ -307,12 +334,27 @@ internal static class NativeActorPersistence
                             throw new InvalidOperationException("Native carry rejected a hydrated root.");
                     }
             var all = entry.GetAllItems().Concat(session.Carry.GetAllCarriedItems()).Where(item => item != null).Distinct().ToList();
+            bool beta = NativePlatform.IsAudited101Runtime;
+            // Vanilla appends parked items after our replacement of GetAllItems.
+            // They still need to participate in identity and durability checks
+            // here, without returning them twice to native feature hydration.
+            var allForVerification = beta
+                ? all.Concat(ParkedStashItems()).Where(item => item != null).Distinct() : all;
             var byId = new Dictionary<int, GameItem>();
-            foreach (var item in all)
+            foreach (var item in allForVerification)
             {
                 if (item.uniqueId > 0 && !byId.TryAdd(item.uniqueId, item)) throw new InvalidOperationException("Duplicate hydrated native item identity.");
-                if (item.identifier == "water_filter_adv" && item.IsTag(DurabilityHelper.DURABILITY_TAG))
-                    (attempt.AdvancedFilters ??= new List<GameItem>()).Add(item);
+                if ((item.identifier == "water_filter_adv" || (beta && item.identifier == "water_filter")) &&
+                    item.IsTag(DurabilityHelper.DURABILITY_TAG))
+                    (attempt.WaterFilters ??= new List<GameItem>()).Add(item);
+            }
+            if (beta)
+            {
+                // Beta can skip an inventory or an item and still finish LoadGame.
+                // These three destinations are saved, but GetAllItems omits them.
+                var extraInventories = new GameInventory[] { entry.soldElement, entry.hirelingInv, entry.cassettePlayerElement };
+                var extras = extraInventories.SelectMany(inventory => GraphUtils.FindAllChildrenType<GameItem>(inventory));
+                attempt.Envelope.RequireMaterializedItems(byId.Keys.Concat(extras.Select(item => item.uniqueId)));
             }
             var selected = attempt.Envelope.SelectedBackpacks;
             for (int actor = 0; actor < 2; actor++)
@@ -339,9 +381,8 @@ internal static class NativeActorPersistence
             throw new InvalidDataException("Partner setup receipt is incomplete.");
     }
 
-    // Reuse the original complete onLoaded pipeline. Its null-inventory return
-    // occurs before save-bag transfer/destruction. Within this narrow scope the
-    // enumeration includes the carried root too, since it is not a save bag.
+    // Run the original item load callbacks before attaching the carried root
+    // ourselves. It is an actual item, so include it alongside its children.
     private static GameItem DecodeCarry(PlayerStore store, string json)
     {
         if (decoding != null) throw new InvalidOperationException("Nested carried root hydration.");
@@ -362,15 +403,75 @@ internal static class NativeActorPersistence
                 AccessTools.Method(typeof(NativeActorPersistence), nameof(DecodeNodes)), "native root decoder");
             var enumerate = typeof(GraphUtils).GetMethods().Single(method => method.Name == nameof(GraphUtils.FindAllChildrenType) && method.IsGenericMethodDefinition)
                 .MakeGenericMethod(typeof(GameItem));
-            return ReplaceOne(result, enumerate, AccessTools.Method(typeof(NativeActorPersistence), nameof(DecodedChildren)), "native load callbacks");
+            result = ReplaceOne(result, enumerate, AccessTools.Method(typeof(NativeActorPersistence), nameof(DecodedChildren)), "native load callbacks");
+            if (!NativePlatform.IsAudited101Runtime) return result;
+            return ReplaceOne(result, AccessTools.Method(typeof(PlayerStore), "GuardedLoadStep", new[] { typeof(string), typeof(Action) }),
+                AccessTools.Method(typeof(NativeActorPersistence), nameof(DisposeBetaDecodeCarrier)), "native decoded carrier disposal");
         }
     }
+
+    private static readonly Lazy<Action<string, Action>> BetaGuardedLoadStep = new(() =>
+        ModReflect.StaticMethod<Action<string, Action>>(typeof(PlayerStore), "GuardedLoadStep"));
+
+    private static void DisposeBetaDecodeCarrier(string operation, Action destroy)
+    {
+        // 101 destroys its temporary carrier in a finally block, including
+        // when the target inventory is null. Keep only our own carried root.
+        if (decoding?.Root is { } carry && ReferenceEquals(destroy.Target, carry)) return;
+        BetaGuardedLoadStep.Value(operation, destroy);
+    }
+
     private static GameItem DecodeNodes(List<SaveItemNode> nodes)
     {
         var item = SaveManager.DecodeNodes(nodes);
         if (decoding != null && decoding.Root == null) decoding.Root = item;
         return item;
     }
+
+    [HarmonyPatch(typeof(SaveManager), "DecodeNodesInternal")]
+    private static class RestoreSatchelContents
+    {
+        private static bool Prepare() => NativePlatform.IsAudited101Runtime;
+
+        private static void Postfix(List<SaveItemNode> savedItems)
+        {
+            if (loading == null) return;
+            foreach (var saved in savedItems)
+            {
+                if (saved.identifier != "satchel" || saved.tempLink is not { contentWindow: { } contents, examineWindow: null } bag)
+                    continue;
+                var inventories = GraphUtils.FindChildrenType<GameInventory>(bag);
+                if (inventories.Count != 1 || inventories[0] is not GameGridInventory inventory ||
+                    !ReferenceEquals(inventory.parent, contents)) continue;
+
+                // An older satchel can have saved index 2 if a runtime examine
+                // window preceded the bag grid in the serializer's traversal.
+                // A clean satchel has one grid. Restore only an orphan whose
+                // original position fits that grid without moving or stacking.
+                for (int i = 0; i < saved.childItems.Count && i < saved.childItemInventoryNode.Count; i++)
+                {
+                    if (saved.childItemInventoryNode[i] != 2) continue;
+                    long uuid = saved.childItems[i];
+                    if (savedItems.Count(node => node.childItems.Contains(uuid)) != 1) continue;
+                    var child = savedItems.Find(node => node.uuid == uuid)?.tempLink;
+                    if (child == null || child.parentInventory != null || child.modifiedShape == null || child.unitCount < 1)
+                        continue;
+                    var slot = inventory.GetItemInventorySlot(child);
+                    if (slot == null || slot.targetItem != null || slot.numTransfer < child.unitCount) continue;
+                    var shape = child.modifiedShape;
+                    var position = (shape.minX, shape.minY, shape.orientation, shape.flipped);
+                    int quantity = child.unitCount;
+                    if (!inventory.UncheckedAccept(child) || !ReferenceEquals(child.parentInventory, inventory) || child.unitCount != quantity)
+                        throw new InvalidDataException("Native satchel rejected the saved contents.");
+                    shape = child.modifiedShape;
+                    if (shape == null || (shape.minX, shape.minY, shape.orientation, shape.flipped) != position)
+                        throw new InvalidDataException("Native satchel changed the saved position.");
+                    Debug.Log($"[probably_coop] restored satchel item {child.uniqueId}, quantity {quantity}, cell {position.minX},{position.minY}");
+                }
+            }
+        }
+    }
+
     private static List<GameItem> DecodedChildren(GraphNodeStorage node, Func<GameItem, bool> filter, Func<GameItem, bool> passthrough)
     {
         var items = GraphUtils.FindAllChildrenType(node, filter, passthrough);

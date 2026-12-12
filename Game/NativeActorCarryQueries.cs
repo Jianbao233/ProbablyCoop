@@ -43,6 +43,19 @@ internal static class NativeActorCarryQueries
     {
         var enumerate=typeof(GraphUtils).GetMethods().Single(method=>method.Name==nameof(GraphUtils.FindAllChildrenType) && method.IsGenericMethodDefinition)
             .MakeGenericMethod(typeof(GameItem));
+        bool beta = NativePlatform.IsAudited101Runtime;
+        var owned = beta
+            ? AccessTools.Method(typeof(EmporiumEntry), "CollectOwnedItems",
+                new[] { typeof(GraphNodeStorage), typeof(List<GameItem>) })
+            : enumerate;
+        var all = beta
+            ? typeof(GraphUtils).GetMethods().Single(method =>
+                method.Name == "CollectAllChildrenType" && method.IsGenericMethodDefinition &&
+                method.GetGenericArguments().Length == 1).MakeGenericMethod(typeof(GameItem))
+            : enumerate;
+        var collectArguments = beta
+            ? new[] { OpCodes.Ldloc_0 }
+            : new[] { OpCodes.Ldnull, OpCodes.Ldnull };
         return new[] {
             new Target(AccessTools.Method(typeof(ToolboxHelper),nameof(ToolboxHelper.FindToolboxInReach),Type.EmptyTypes),
                 AccessTools.Method(typeof(ToolboxHelper),"FindToolboxIn",new[]{typeof(GraphNodeStorage)})),
@@ -51,8 +64,8 @@ internal static class NativeActorCarryQueries
             new Target(AccessTools.Method(typeof(GraphUtils),nameof(GraphUtils.EmporiumTryAdd),new[]{typeof(GraphNodeStorage),typeof(GameItem)}),
                 AccessTools.Method(typeof(GraphUtils),"TryAddInto",new[]{typeof(GraphNodeStorage),typeof(GameItem)}),OpCodes.Ldarg_1),
             new Target(AccessTools.Method(typeof(PlayerStore),nameof(PlayerStore.FindAllItem),new[]{typeof(bool)}),enumerate,OpCodes.Ldnull,OpCodes.Ldnull),
-            new Target(AccessTools.Method(typeof(EmporiumEntry),nameof(EmporiumEntry.GetAllOwnedItems),new[]{typeof(bool),typeof(bool)}),enumerate,OpCodes.Ldnull,OpCodes.Ldnull),
-            new Target(AccessTools.Method(typeof(EmporiumEntry),nameof(EmporiumEntry.GetAllItems),Type.EmptyTypes),enumerate,OpCodes.Ldnull,OpCodes.Ldnull)
+            new Target(AccessTools.Method(typeof(EmporiumEntry),nameof(EmporiumEntry.GetAllOwnedItems),new[]{typeof(bool),typeof(bool)}),owned,collectArguments),
+            new Target(AccessTools.Method(typeof(EmporiumEntry),nameof(EmporiumEntry.GetAllItems),Type.EmptyTypes),all,collectArguments)
         };
     }
 
@@ -65,10 +78,13 @@ internal static class NativeActorCarryQueries
     internal static int VerifyNativeContract()
     {
         var module=typeof(EmporiumEntry).Module;
-        if(!NativePlatform.MatchesActorModule(module, NativeActorCarryAccess.ExpectedMvid)) throw new InvalidDataException("Carry query native MVID changed.");
+        bool beta = NativePlatform.MatchesAudited101Module(module);
+        if (!beta && !NativePlatform.MatchesActorModule(module, NativeActorCarryAccess.ExpectedMvid))
+            throw new InvalidDataException("Carry query native MVID changed.");
         using(var stream=File.OpenRead(module.Assembly.Location))
         using(var sha=SHA256.Create())
-            if(BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","")!=NativeActorCarryAccess.ExpectedAssemblySha256)
+            if (BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "") !=
+                (beta ? NativePlatform.Audited101AssemblySha256 : NativeActorCarryAccess.ExpectedAssemblySha256))
                 throw new InvalidDataException("Carry query native assembly changed.");
         // The port's Harmony translates native operands directly. Verify that
         // translated IL in the exact same Rewrite before activation.

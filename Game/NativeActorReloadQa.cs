@@ -52,11 +52,14 @@ internal sealed partial class NativeBackgroundQa
         string text = ModHelper.ReadModDataFileText("probably_coop", "qa-actor-reload-expected.json");
         Require(!string.IsNullOrEmpty(text) && text.Length <= NativeActorCheckpoint.MaximumEnvelopeCharacters, "missing bounded archived reload expectation");
         var value = JObject.Parse(text);
+        bool releaseCheckpoint = (string)value["sourceScope"] == "release-checkpoint";
+        bool validSource = releaseCheckpoint
+            ? NativePlatform.IsAudited101Runtime && (int?)value["cash"] != null && value["sourceDllSha256"] != null
+            : !string.IsNullOrEmpty((string)value["sourceLaunchId"]) && (string)value["sourceLaunchId"] != ActorQaLaunchId();
         Require((int?)value["schema"] == 1 && (int?)value["checkpointSchema"] == 2 && (bool?)value["requireCarry"] == true &&
             (int?)value["nativeSlot"] >= 0 && (int?)value["day"] >= 0 && Guid.TryParse((string)value["run"], out var run) && run != Guid.Empty &&
             Guid.TryParse((string)value["checkpoint"], out var checkpoint) && checkpoint != Guid.Empty &&
-            !string.IsNullOrEmpty((string)value["sourceLaunchId"]) && (string)value["sourceLaunchId"] != ActorQaLaunchId(),
-            "invalid archived reload identity or reused process");
+            validSource, "invalid archived reload identity or reused process");
         return actorReloadExpected = value;
     }
 
@@ -96,7 +99,7 @@ internal sealed partial class NativeBackgroundQa
         {
             Require(actorReloadNativeLoads == 1 && actorReloadLoadedRun == session.Run.Run &&
                 actorReloadLoadedCheckpoint == session.VerifiedCheckpoint?.Checkpoint, "a fresh original LoadGame must complete exactly once");
-            RestoreActorGameplayCheckpointHost();
+            if ((string)expected["sourceScope"] != "release-checkpoint") RestoreActorGameplayCheckpointHost();
             var settings = new ES3Settings(SaveFiles.Slot(session.NativeSaveSlot));
             byte[] bytes = NativeActorPersistence.ReadFileImage(settings.FullPath);
             NativeActorCheckpoint.Receipt receipt;
@@ -147,9 +150,10 @@ internal sealed partial class NativeBackgroundQa
         Require(!host && IsGuestProduct && actorRestoreOnly, "reload Guest hook misrouted");
         if (actorReloadGuestChecked) return true;
         var world = NativeWorld.Guest;
-        if (world?.Ready != true || !world.HasActorProjection || world.HasPendingWork || connection?.Native?.State == null ||
-            connection.Native.Waiting || !RestoreActorGameplayCheckpointGuest()) return false;
+        if (world?.Ready != true || !world.HasActorProjection || world.ActorCarry == null || world.HasPendingWork ||
+            connection?.Native?.State == null || connection.Native.Waiting) return false;
         var expected = ActorReloadExpected();
+        if ((string)expected["sourceScope"] != "release-checkpoint" && !RestoreActorGameplayCheckpointGuest()) return false;
         var metadata = NativeJoinSnapshot.Read(connection.Native.Snapshot, connection.Native.FullSnapshot, connection.Native.FullRevision);
         Require(metadata.Run.ToString("D") == (string)expected["run"] && !metadata.Required && PlayerStore.Instance.saveSlotId == -1,
             "restored Guest did not join the configured Partner in the saved run");
@@ -164,16 +168,21 @@ internal sealed partial class NativeBackgroundQa
         facts["expectedSourceCheckpoint"] = expected["checkpoint"].DeepClone();
         facts["checkpointEvidence"] = "Guest observes authenticated actor projection; disk receipt is independently verified only by Host";
         ModHelper.WriteModDataFileText("probably_coop", "qa-actor-reload.json", facts.ToString(Formatting.Indented));
-        Record("PASS actor-reload-guest", "new Guest process observes saved Host/Partner personal fields and both original nested carried bags/IDs; no native Guest slot or fixture reseed");
+        Record("PASS actor-reload-guest", "new Guest process observes saved Host/Partner personal fields and all six carry roots with original IDs; no native Guest slot or fixture reseed");
         actorReloadGuestChecked = true;
         return true;
     }
 
     private JObject ActorReloadFacts(string role, Guid run, JObject personal, JArray carry)
     {
-        Require(StoreStation.Instance.dayCounter == (int)ActorReloadExpected()["day"], "reload did not retain saved native day");
+        var expected = ActorReloadExpected();
+        int day = StoreStation.Instance.dayCounter;
+        int cash = PlayerStore.Instance.playerCash;
+        Require(day == (int)expected["day"], "reload did not retain saved native day");
+        if ((int?)expected["cash"] is int sourceCash)
+            Require(cash == sourceCash, "reload did not retain saved cash");
         return new JObject { ["schema"] = 1, ["role"] = role, ["run"] = run.ToString("D"),
-            ["day"] = StoreStation.Instance.dayCounter, ["launchId"] = ActorQaLaunchId(), ["personal"] = personal, ["carry"] = carry };
+            ["day"] = day, ["cash"] = cash, ["launchId"] = ActorQaLaunchId(), ["personal"] = personal, ["carry"] = carry };
     }
 
     private static JArray ActorReloadCarry(NativeActorCarry carry)

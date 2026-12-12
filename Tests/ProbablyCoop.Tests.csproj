@@ -17,6 +17,7 @@
     <Compile Remove="NativeActorActivities\**\*.cs" />
     <Compile Remove="NativeBarterOfferLogic\**\*.cs" />
     <Compile Remove="Sync\**\*.cs" />
+    <Compile Remove="SteamRoom\**\*.cs" />
     <Compile Include="..\Core\*.cs" Link="Core\%(Filename)%(Extension)" />
     <Compile Include="..\Compat\ModExtensionApi.cs" Link="Compat\ModExtensionApi.cs" />
     <Compile Include="..\Compat\ModExtensionContract.cs" Link="Compat\ModExtensionContract.cs" />

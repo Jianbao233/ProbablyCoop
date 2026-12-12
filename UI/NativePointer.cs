@@ -49,6 +49,9 @@ internal sealed class NativePointer : IDisposable
     private bool clicked,snapToSurface;
     private readonly CursorCadence cadence=new CursorCadence();
     private readonly NativeItemPing itemPing=new NativeItemPing();
+#if PROBABLY_COOP_GRID_QA
+    internal NativeItemPing QaItemPing => itemPing;
+#endif
     private ReplicaLink.Stamp cursorStamp,remoteStamp;
 
     internal NativePointer(ICoopRoom room)

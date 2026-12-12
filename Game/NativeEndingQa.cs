@@ -235,7 +235,7 @@ internal sealed partial class NativeBackgroundQa
         return new JObject { ["schema"]=2,["actor"]=new JObject { ["slot"]=actor,["run"]=run,["state"]=state.Serialize() },
             ["ui"]=uiCapture,["pages"]=pages,["overviewShared"]=overviewShared,
             ["clockText"]=NativeSummaryQaClock.Text,["clockRenderedSeconds"]=NativeSummaryQaClock.Seconds,
-            ["clockSeconds"]=PlayerStore.Instance.GetCurrentRunPlayTime() };
+            ["clockSeconds"]=NativeWorld.EndingSummarySeconds(PlayerStore.Instance) };
     }
 }
 
@@ -270,7 +270,7 @@ internal static class NativeSummaryQaClock
 {
     internal static string Text;
     internal static float Seconds;
-    private static void Prefix(out float __state)=>__state=NativeBackgroundQa.Enabled ? PlayerStore.Instance.GetCurrentRunPlayTime() : 0;
+    private static void Prefix(out float __state)=>__state=NativeBackgroundQa.Enabled ? NativeWorld.EndingSummarySeconds(PlayerStore.Instance) : 0;
     private static void Postfix(string __result,float __state)
     { if(NativeBackgroundQa.Enabled) { Text=__result; Seconds=__state; } }
 }

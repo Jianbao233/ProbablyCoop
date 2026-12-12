@@ -1,24 +1,49 @@
 using System;
+using System.IO;
 using System.Reflection;
+using System.Security.Cryptography;
 
 namespace ProbablyCoop;
 
-// Actual mutation targets from the audited Rev13 Windows build and Android port.
+// Native inventory mutation targets, audited separately for each supported build.
 internal static class NativeInventoryCaptureContract
 {
     internal static readonly bool MatchesWindowsBuild =
-        typeof(PlayerStore).Module.ModuleVersionId == new Guid(NativeActorFieldAccess.ExpectedMvid);
-    internal static int Count => Signatures.Length;
+        typeof(PlayerStore).Module.ModuleVersionId == new Guid(NativeActorFieldAccess.ExpectedMvid) ||
+        NativePlatform.IsAudited101Runtime;
+    internal static int Count => ActiveSignatures.Length;
+
+    private static string[] ActiveSignatures => NativePlatform.IsAudited101Runtime ? BetaSignatures.Value : Signatures;
+
+    private static readonly Lazy<string[]> BetaSignatures = new(() =>
+    {
+        var targets = new string[Signatures.Length + 1];
+        Array.Copy(Signatures, targets, Signatures.Length);
+        // The 101 permit rules can remove a pricing feature directly from
+        // a nested item without calling any of the older feature hooks.
+        targets[targets.Length - 1] = "System.Void GameItem::RemoveRestrictedFeature()";
+        return targets;
+    });
 
     internal static MethodBase[] ResolveMethods()
     {
-        var native = new NativeGameMethod(typeof(PlayerStore).Module);
-        var methods = new MethodBase[Signatures.Length];
+        var module = typeof(PlayerStore).Module;
+        if (NativePlatform.IsAudited101Runtime)
+        {
+            using var source = File.OpenRead(module.Assembly.Location);
+            using var sha = SHA256.Create();
+            var actual = BitConverter.ToString(sha.ComputeHash(source)).Replace("-", "");
+            if (!string.Equals(actual, NativePlatform.Audited101AssemblySha256, StringComparison.Ordinal))
+                throw new InvalidDataException("101 inventory mutation map does not match the game assembly.");
+        }
+        var signatures = ActiveSignatures;
+        var native = new NativeGameMethod(module);
+        var methods = new MethodBase[signatures.Length];
         for (int i = 0; i < methods.Length; ++i)
         {
-            var method = native.Resolve(Signatures[i]);
+            var method = native.Resolve(signatures[i]);
             if (method.IsStatic || method.IsAbstract || method.ContainsGenericParameters)
-                throw new InvalidOperationException("Invalid inventory patch target: " + Signatures[i]);
+                throw new InvalidOperationException("Invalid inventory patch target: " + signatures[i]);
             methods[i] = method;
         }
         return methods;
@@ -321,6 +346,11 @@ internal static class NativeInventoryCaptureContract
         "System.Void MachineryLabel::ResizePixels(System.Int32,System.Int32)",
         "System.Boolean MachineryLabel::Attach(PixelElement)",
         "System.Boolean MachineryLabel::Detach(PixelElement)",
+        "MachineryProgressBar MachineryProgressBar::SetValue(System.Single)",
+        "MachineryProgressBar MachineryProgressBar::SetColor(UnityEngine.Color)",
+        "MachineryProgressBar MachineryProgressBar::SetWidth(System.Int32)",
+        "System.Void MachineryProgressBar::set_fillWidth(System.Boolean)",
+        "System.Void MachineryProgressBar::ResizePixels(System.Int32,System.Int32)",
         "System.Void MachineryPanel::set_widthPixels(System.Int32)",
         "System.Void MachineryPanel::set_heightPixels(System.Int32)",
         "System.Void MachineryPanel::set_handler(TreeNodeRender)",

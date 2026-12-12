@@ -27,7 +27,8 @@ internal sealed partial class NativeWorld
             refreshItemNames=false;
         }
         CaptureAppraisalNames();
-        runClock.Sample(PlayerStore.Instance.GetCurrentRunPlayTime(),UnityEngine.Time.realtimeSinceStartupAsDouble,anchorClockThisCapture);
+        if (!EndingActive)
+            runClock.Sample(PlayerStore.Instance.GetCurrentRunPlayTime(),UnityEngine.Time.realtimeSinceStartupAsDouble,anchorClockThisCapture);
         return new JObject { ["clockSerial"]=runClock.Serial,["runSeconds"]=runClock.Seconds,["calendarRevision"]=calendarRevision,["predictions"]=clientelePredictions.DeepClone(),["itemNames"]=itemNames.DeepClone(),["clientNames"]=clientNames.DeepClone() };
     }
     internal List<(string,int,string)> ClientelePredictions() => clientelePredictions.Cast<JArray>().Select(r=>((string)r[0],(int)r[1],(string)r[2])).ToList();

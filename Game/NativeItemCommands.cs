@@ -182,8 +182,17 @@ internal sealed partial class NativeWorld
                 if((string)command["contents"]!=ContentsProof(item)) return (ushort)ShopResult.Stale;
                 item.TryUnloadAll((bool)command["value"]); break;
             case "activate":
+                if (NativeContainerAccess.IsHiddenStash(item))
+                {
+                    if (NativeContainerAccess.IsSealed(item) || item.contentWindow?.openCallback is not { } openStash)
+                        return (ushort)ShopResult.Unavailable;
+                    // Run the original first-open reward without showing the
+                    // window on the host while the guest explores alone.
+                    if (!item.IsTag(HiddenStashHelper.LOOTED_TAG)) openStash();
+                    break;
+                }
                 if(!item.MayActivateSlotItem() || !item.CanActivateSlotItem()) return (ushort)ShopResult.Unavailable;
-                item.ActivateSlotItem();
+                NativeMachineCancel.Activate(item);
                 if(NativeBackgroundQa.Enabled) UnityEngine.Debug.Log("[probably_coop QA] native activation id="+model.Id(item)+" type="+item.identifier+" parent="+model.Id(item.parentInventory)+" callbacks="+item.onActivateSlotItemFunc?.GetInvocationList().Length);
                 break;
             case "toggle":

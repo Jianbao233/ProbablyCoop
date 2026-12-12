@@ -1,6 +1,5 @@
 using System;
 using System.Globalization;
-using System.Runtime.InteropServices;
 using ProbablyCoop.Core;
 using Steamworks;
 using UnityEngine;
@@ -9,14 +8,19 @@ namespace ProbablyCoop;
 
 internal sealed class SteamRoom : ICoopRoom
 {
-    private const string LobbyKey = "probably_coop_v2_host";
+    // Old Steam lobbies use the Messages transport and cannot exchange packets
+    // with this one. The room code and the gameplay packet format stay the same.
+    private const string LobbyKey = "probably_coop_p2p_host";
+    private const string LegacyLobbyKey = "probably_coop_v2_host";
     private const int ControlChannel = 27101;
     private const int CursorChannel = 27102;
+    private const int MaxCursorPacket = 1200;
+    private const int ReceiveBudget = 24;
     private readonly byte[] fingerprint;
-    private readonly IntPtr[] incoming = new IntPtr[24];
     private readonly byte[] receiveBuffer = new byte[Wire.MaxSize];
-    private readonly Callback<SteamNetworkingMessagesSessionRequest_t> sessionRequest;
-    private readonly Callback<SteamNetworkingMessagesSessionFailed_t> sessionFailed;
+    private readonly Callback<P2PSessionRequest_t> sessionRequest;
+    private readonly Callback<P2PSessionConnectFail_t> sessionFailed;
+    private readonly Callback<LobbyChatUpdate_t> lobbyMemberChanged;
     private CallResult<LobbyCreated_t> creating;
     private CallResult<LobbyEnter_t> joining;
     private CSteamID lobby;
@@ -31,9 +35,6 @@ internal sealed class SteamRoom : ICoopRoom
     private double nextSendError;
     private bool linkFailed;
     private bool publishedJoin;
-    private double nextQualityCheck;
-    private CSteamID qualityPeer;
-    private (int Ping, float IncomingDelivery, float OutgoingDelivery, int SendCapacity)? quality;
 
     public CoopSession Session { get; private set; }
     public bool HasLobby => lobby != CSteamID.Nil;
@@ -43,20 +44,6 @@ internal sealed class SteamRoom : ICoopRoom
     public bool CanApprove => IsHost && peer==candidate && candidate!=CSteamID.Nil && Session?.JoinPending==true;
     public bool AcceptingJoins => IsHost && Session?.AcceptingJoins==true;
     internal bool FriendsCanJoin => publishedJoin;
-    internal (int Ping, float IncomingDelivery, float OutgoingDelivery, int SendCapacity)? ConnectionQuality()
-    {
-        if (peer == CSteamID.Nil || Session?.State != LinkState.Connected) return null;
-        double now = Now;
-        if (peer == qualityPeer && now < nextQualityCheck) return quality;
-        qualityPeer = peer;
-        nextQualityCheck = now + 1;
-        var identity = Identity(peer);
-        var state = SteamNetworkingMessages.GetSessionConnectionInfo(ref identity, out _, out var status);
-        quality = state == ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_Connected
-            ? (status.m_nPing, status.m_flConnectionQualityLocal, status.m_flConnectionQualityRemote, status.m_nSendRateBytesPerSecond)
-            : null;
-        return quality;
-    }
     public string Code => HasLobby ? RoomCode.Encode(lobby.m_SteamID) : "";
     public string Status { get; private set; } = "idle";
     public string Detail { get; private set; } = "";
@@ -70,8 +57,9 @@ internal sealed class SteamRoom : ICoopRoom
     internal SteamRoom(byte[] fingerprint)
     {
         this.fingerprint = fingerprint;
-        sessionRequest = Callback<SteamNetworkingMessagesSessionRequest_t>.Create(OnSessionRequest);
-        sessionFailed = Callback<SteamNetworkingMessagesSessionFailed_t>.Create(OnSessionFailed);
+        sessionRequest = Callback<P2PSessionRequest_t>.Create(OnSessionRequest);
+        sessionFailed = Callback<P2PSessionConnectFail_t>.Create(OnSessionFailed);
+        lobbyMemberChanged = Callback<LobbyChatUpdate_t>.Create(OnLobbyMemberChanged);
     }
 
     public void Create()
@@ -217,7 +205,6 @@ internal sealed class SteamRoom : ICoopRoom
             SetStatus("steam_offline");
             return false;
         }
-        SteamNetworkingUtils.InitRelayNetworkAccess();
         return true;
     }
 
@@ -274,11 +261,16 @@ internal sealed class SteamRoom : ICoopRoom
         }
         lobby = id;
         originalHost = SteamMatchmaking.GetLobbyOwner(lobby);
-        string marker = SteamMatchmaking.GetLobbyData(lobby, LobbyKey);
-        if (originalHost == CSteamID.Nil || originalHost == self ||
-            marker != originalHost.m_SteamID.ToString(CultureInfo.InvariantCulture))
+        if (originalHost == CSteamID.Nil || originalHost == self)
         {
             Leave("wrong_lobby");
+            return;
+        }
+        string owner = originalHost.m_SteamID.ToString(CultureInfo.InvariantCulture);
+        if (SteamMatchmaking.GetLobbyData(lobby, LobbyKey) != owner)
+        {
+            string legacyOwner = SteamMatchmaking.GetLobbyData(lobby, LegacyLobbyKey);
+            Leave(legacyOwner == owner ? "incompatible" : "wrong_lobby");
             return;
         }
         Session = MakeSession(false);
@@ -326,19 +318,15 @@ internal sealed class SteamRoom : ICoopRoom
             PublishFriendJoin(AcceptingJoins && candidate==CSteamID.Nil);
             SetStatus(candidate == CSteamID.Nil ? "waiting" : "handshake");
         }
-        if(candidate!=CSteamID.Nil && peer==CSteamID.Nil)
-        {
+        if (candidate != CSteamID.Nil && peer == CSteamID.Nil)
             AttachPeer(candidate);
-            // Establish the control channel so the request and refusal can
-            // travel. CoopSession still withholds the gameplay handshake
-            // until the host accepts the applicant.
-            var identity=Identity(peer);
-            SteamNetworkingMessages.AcceptSessionWithUser(ref identity);
-        }
     }
 
     private void PublishFriendJoin(bool available)
     {
+#if PROBABLY_COOP_GRID_QA
+        if (SteamLobbyQa.Enabled) return;
+#endif
         if (publishedJoin == available) return;
         if (!available)
         {
@@ -375,9 +363,11 @@ internal sealed class SteamRoom : ICoopRoom
         peer = CSteamID.Nil;
         Session?.DropPeer();
         if (previous == CSteamID.Nil) return;
-        var identity = Identity(previous);
-        SteamNetworkingMessages.CloseChannelWithUser(ref identity, ControlChannel);
-        SteamNetworkingMessages.CloseChannelWithUser(ref identity, CursorChannel);
+        if (SteamManager.Initialized)
+        {
+            SteamNetworking.CloseP2PChannelWithUser(previous, ControlChannel);
+            SteamNetworking.CloseP2PChannelWithUser(previous, CursorChannel);
+        }
         Debug.Log($"[probably_coop] link closed, tx={Sent}, rx={Received}");
     }
 
@@ -388,78 +378,78 @@ internal sealed class SteamRoom : ICoopRoom
         return name.Length > 48 ? name.Substring(0, 48) : name;
     }
 
-    private void OnSessionRequest(SteamNetworkingMessagesSessionRequest_t request)
+    private void OnLobbyMemberChanged(LobbyChatUpdate_t change)
     {
-        var identity = request.m_identityRemote;
-        if (peer != CSteamID.Nil && identity.GetSteamID() == peer && ContainsMember(peer))
-            SteamNetworkingMessages.AcceptSessionWithUser(ref identity);
+        if (!IsHost || lobby.m_SteamID != change.m_ulSteamIDLobby ||
+            candidate == CSteamID.Nil || candidate.m_SteamID != change.m_ulSteamIDUserChanged) return;
+
+        const EChatMemberStateChange departures = EChatMemberStateChange.k_EChatMemberStateChangeLeft |
+            EChatMemberStateChange.k_EChatMemberStateChangeDisconnected | EChatMemberStateChange.k_EChatMemberStateChangeKicked |
+            EChatMemberStateChange.k_EChatMemberStateChangeBanned;
+        if (((EChatMemberStateChange)change.m_rgfChatMemberStateChange & departures) == 0) return;
+
+        // The same Steam account may already be back by the next roster poll.
+        // Retire the old handshake so the returning guest can start a new one.
+        ClearPeer();
+        nextRosterCheck = 0;
+        SetStatus("waiting");
     }
 
-    private void OnSessionFailed(SteamNetworkingMessagesSessionFailed_t failure)
+    private void OnSessionRequest(P2PSessionRequest_t request)
     {
-        if (peer == CSteamID.Nil || failure.m_info.m_identityRemote.GetSteamID() != peer) return;
-        // Before approval the guest can see an initial failure. The Hello retry can restart that channel.
+        if (disposed || !HasLobby || !ContainsMember(request.m_steamIDRemote)) return;
+        // The request can arrive before the next lobby poll. Establish only
+        // the Steam channel here; CoopSession still requires host approval.
+        if (IsHost && peer == CSteamID.Nil) UpdateRoster();
+        if (peer != CSteamID.Nil && request.m_steamIDRemote == peer)
+            SteamNetworking.AcceptP2PSessionWithUser(peer);
+    }
+
+    private void OnSessionFailed(P2PSessionConnectFail_t failure)
+    {
+        if (peer == CSteamID.Nil || failure.m_steamIDRemote != peer) return;
         if (Session?.State == LinkState.Connected) linkFailed = true;
-        Debug.Log($"[probably_coop] Steam session failure, reason={failure.m_info.m_eEndReason}");
+        Debug.Log($"[probably_coop] Steam session failure, reason={(EP2PSessionError)failure.m_eP2PSessionError}");
     }
 
     private bool Send(byte[] bytes, bool cursor)
     {
-        if (peer == CSteamID.Nil || !ContainsMember(peer)) return false;
-        var identity = Identity(peer);
-        var data = GCHandle.Alloc(bytes, GCHandleType.Pinned);
-        try
-        {
-            int flags = cursor ? Constants.k_nSteamNetworkingSend_UnreliableNoDelay :
-                Constants.k_nSteamNetworkingSend_ReliableNoNagle | Constants.k_nSteamNetworkingSend_AutoRestartBrokenSession;
-            var result = SteamNetworkingMessages.SendMessageToUser(ref identity, data.AddrOfPinnedObject(),
-                (uint)bytes.Length, flags, cursor ? CursorChannel : ControlChannel);
-            if (result == EResult.k_EResultOK)
-            {
-                Sent++;
-                return true;
-            }
-            if (!cursor && Now >= nextSendError)
-            {
-                nextSendError = Now + 2;
-                Debug.Log($"[probably_coop] Steam send: {result}");
-            }
+        int maximum = cursor ? MaxCursorPacket : Wire.MaxSize;
+        if (peer == CSteamID.Nil || !ContainsMember(peer) || bytes.Length < Wire.HeaderSize || bytes.Length > maximum)
             return false;
+        // Reliable packets support frames larger than the unreliable packet
+        // limit. Steam handles the fragmentation below the gameplay protocol.
+        var mode = cursor ? EP2PSend.k_EP2PSendUnreliableNoDelay : EP2PSend.k_EP2PSendReliable;
+        if (SteamNetworking.SendP2PPacket(peer, bytes, (uint)bytes.Length, mode,
+                cursor ? CursorChannel : ControlChannel))
+        {
+            Sent++;
+            return true;
         }
-        finally { data.Free(); }
+        if (!cursor && Now >= nextSendError)
+        {
+            nextSendError = Now + 2;
+            Debug.Log("[probably_coop] Steam control send failed");
+        }
+        return false;
     }
 
     private void Drain(int channel, double now)
     {
-        int count = SteamNetworkingMessages.ReceiveMessagesOnChannel(channel, incoming, incoming.Length);
-        try
+        bool cursor = channel == CursorChannel;
+        int maximum = cursor ? MaxCursorPacket : Wire.MaxSize;
+        for (int i = 0; i < ReceiveBudget && HasLobby && peer != CSteamID.Nil &&
+             SteamNetworking.IsP2PPacketAvailable(out uint size, channel); i++)
         {
-            for (int i = 0; i < count; i++)
-            {
-                var message = SteamNetworkingMessage_t.FromIntPtr(incoming[i]);
-                if (message.m_identityPeer.GetSteamID() != peer || !ContainsMember(peer) ||
-                    message.m_cbSize < Wire.HeaderSize || message.m_cbSize > Wire.MaxSize ||
-                    message.m_pData == IntPtr.Zero) continue;
-                Marshal.Copy(message.m_pData, receiveBuffer, 0, message.m_cbSize);
-                if (Session.Receive(receiveBuffer.AsSpan(0, message.m_cbSize), channel == CursorChannel, now)
-                    && channel == CursorChannel) Received++;
-            }
+            // Consume oversize packets without allocating from their size.
+            // Steam truncates them to the supplied buffer; never decode those.
+            if (!SteamNetworking.ReadP2PPacket(receiveBuffer, (uint)maximum,
+                    out uint read, out CSteamID sender, channel)) break;
+            if (size < Wire.HeaderSize || size > maximum || read != size ||
+                sender != peer || !ContainsMember(sender)) continue;
+            if (Session?.Receive(receiveBuffer.AsSpan(0, (int)read), cursor, now) == true && cursor)
+                Received++;
         }
-        finally
-        {
-            for (int i = 0; i < count; i++)
-            {
-                SteamNetworkingMessage_t.Release(incoming[i]);
-                incoming[i] = IntPtr.Zero;
-            }
-        }
-    }
-
-    private static SteamNetworkingIdentity Identity(CSteamID user)
-    {
-        var identity = new SteamNetworkingIdentity();
-        identity.SetSteamID(user);
-        return identity;
     }
 
     private void SetStatus(string status, string detail = "")
@@ -475,6 +465,7 @@ internal sealed class SteamRoom : ICoopRoom
         disposed = true;
         sessionRequest.Dispose();
         sessionFailed.Dispose();
+        lobbyMemberChanged.Dispose();
         // Steam cannot cancel lobby creation/entry. Pending one-shot callbacks only leave a late lobby.
         Leave();
     }

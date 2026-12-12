@@ -62,7 +62,8 @@ internal static class NativeActorQa
         try
         {
             int expectedMethods = NativeActorFieldAccess.VerifyNativeContract();
-            Require(expectedMethods == 82, "audited Rev13 native actor method count changed");
+            int auditedMethods = NativePlatform.IsAudited101Runtime ? 83 : 82;
+            Require(expectedMethods == auditedMethods, "audited native actor method count changed");
             installAttempted = true;
             NativeActorFieldAccess.Install(harmony, actorRun.Resolve);
             int installedMethods = CountActorTranspilers(harmony.Id);

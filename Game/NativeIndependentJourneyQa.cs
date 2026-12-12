@@ -1,5 +1,6 @@
 #if PROBABLY_COOP_GRID_QA
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
 using Newtonsoft.Json.Linq;
@@ -44,11 +45,23 @@ internal sealed partial class NativeBackgroundQa
         ReferenceEquals((entry.afterhourWindow.childElement as MachineryPanelRow)?.GetPanel("ground")?.content,
             independentGroundIntake) && ReferenceEquals(independentGroundIntake.content, entry.afterhourInventory);
 
+    private bool headlessIndependentGuestReady;
     private void CompleteIndependentGuest(string result)
     {
         // Keep the link up until the runner has collected the host's final save and inventory checks.
-        done = true;
+        headlessIndependentGuestReady = headlessOpeningQa;
+        done = !headlessOpeningQa;
         Record(result, "native guest checks complete; room stays connected for the host checks");
+    }
+
+    private void FinishIndependentHost(string result)
+    {
+        if (headlessOpeningQa)
+        {
+            Record(result, "native host checks complete");
+            Finish("PASS host runtime");
+        }
+        else Finish(result);
     }
 
     private void TickIndependentJourney(NativeShop shop, double now)
@@ -118,7 +131,7 @@ internal sealed partial class NativeBackgroundQa
                     independentStep++;
                     break;
                 case 4:
-                    if (now >= independentFinishAt) Finish("PASS independent host travel");
+                    if (now >= independentFinishAt) FinishIndependentHost("PASS independent host travel");
                     break;
             }
             return;
@@ -212,7 +225,7 @@ internal sealed partial class NativeBackgroundQa
             var slot = ground.TryInventorySlot(item, item.unitCount, shape, item.modifiedState);
             if (slot?.IsValid() == true && slot.numTransfer == item.unitCount) return slot;
         }
-        throw new InvalidOperationException("The commissary fixture has no alternate ground cell for the pickup.");
+        throw new InvalidOperationException("The outing fixture has no alternate ground cell for the pickup.");
     }
 
     private bool VerifyIndependentTutorialReturn(MapUIManager map)
@@ -244,7 +257,9 @@ internal sealed partial class NativeBackgroundQa
 
     private GameItem qaOriginalShopGoods, qaMerchantPurchase, qaRemainingOffer;
     private GameGridInventory qaMerchantFront, qaMerchantBack;
+    private SlotMarker qaMerchantReturnMove;
     private (GameGridInventory Grid, GameItem Item, int Quantity, int X, int Y, int Rotation, bool Flipped)[] qaMerchantOffers;
+    private Dictionary<string, int> qaStockBeforeSharedMerchant;
     private int qaOwnedBeforeReturn, qaPurchasedUnits, qaMerchantDay;
     private bool qaSawPeerAtMerchant;
     private bool qaStaggeredVisitCompleted;
@@ -334,6 +349,26 @@ internal sealed partial class NativeBackgroundQa
                         store.playerLocation != PlayerStore.PlayerLocation.INVENTOR && shop?.CanReloadWorld == false,
                         "a remote engineer visit rebound the host's shop or opened the reload gate");
                     independentFoodGround = world.QaExpeditionGround(merchant);
+                    if (independentSameSiteQa)
+                    {
+                        Require(shop.ForceDay(qaMerchantDay) == ShopResult.Unavailable &&
+                            shop.LastNightBlocker == NativeShop.NightBlocker.Outside,
+                            "settlement was not rejected while the guest was at the engineer");
+                        qaStockBeforeSharedMerchant = OwnedQaShopItems(entry).GroupBy(item => item.identifier)
+                            .ToDictionary(group => group.Key, group => group.Sum(item => item.unitCount));
+                        using (world.EnterExpeditionSite(NativeActorRun.Slot.Partner))
+                        {
+                            qaMerchantFront = entry.frontInvinvElement;
+                            qaMerchantBack = entry.backInvinvElement;
+                            qaMerchantOffers = MerchantOffers();
+                        }
+                        Require(qaMerchantOffers.Length > 1 && independentFoodGround.childItems.Count == 0 &&
+                            store.playerCash == 10000, "the guest traded before both could share the original offers");
+                        map.Travel(AfterhourLocation.Get(merchant));
+                        Require(map.Current?.Id == merchant, "host could not join the occupied engineering shop");
+                        independentStep = 8;
+                        break;
+                    }
                     qaMerchantPurchase = independentFoodGround.childItems.SingleOrDefault(GeneralHelper.IsItemOwned);
                     if (qaMerchantPurchase == null) return;
                     Require(shop.ForceDay(qaMerchantDay) == ShopResult.Unavailable &&
@@ -354,11 +389,6 @@ internal sealed partial class NativeBackgroundQa
                     Require(qaRemainingOffer != null, "the native engineering stock was not retained");
                     Record("PASS remote engineer purchase", $"cash={store.playerCash}, destination={merchant}, home counter retained");
                     NativeOffscreenCapture.Capture("qa-independent-merchant-host-at-shop");
-                    if (independentSameSiteQa)
-                    {
-                        map.Travel(AfterhourLocation.Get(merchant));
-                        Require(map.Current?.Id == merchant, "host could not join the occupied engineering shop");
-                    }
                     independentFinishAt = now + 1.5;
                     independentStep++;
                     break;
@@ -382,6 +412,7 @@ internal sealed partial class NativeBackgroundQa
                             qaMerchantFront.childItems.Contains(qaRemainingOffer) &&
                             independentFoodGround.childItems.Contains(qaMerchantPurchase),
                             "the first return cleared the shop still in use by the guest");
+                        Record("PASS engineer first visitor return", "the host returned alone; the guest kept the original stock and purchased ground item");
                     }
                     independentStep++;
                     break;
@@ -439,7 +470,7 @@ internal sealed partial class NativeBackgroundQa
                     independentStep++;
                     break;
                 case 5:
-                    if (now >= independentFinishAt) Finish("PASS independent engineer host");
+                    if (now >= independentFinishAt) FinishIndependentHost("PASS independent engineer host");
                     break;
                 case 6:
                     if (now < independentFinishAt) return;
@@ -460,6 +491,24 @@ internal sealed partial class NativeBackgroundQa
                     Require(shop.PendingSettlement, "the native sleep button did not start settlement after the fade");
                     Record("PASS settlement transition gate", "DAY-111 rejected during blackscreen; native button accepted after fade");
                     independentStep = 4;
+                    break;
+                case 8:
+                    Require(peerSite == merchant && map.Current?.Id == merchant &&
+                        ReferenceEquals(entry.frontInvinvElement, qaMerchantFront) &&
+                        ReferenceEquals(entry.backInvinvElement, qaMerchantBack) &&
+                        ReferenceEquals(entry.afterhourInventory, independentFoodGround),
+                        "the two visitors used different engineering inventories");
+                    qaMerchantPurchase = independentFoodGround.childItems.SingleOrDefault(GeneralHelper.IsItemOwned);
+                    if (qaMerchantPurchase == null) return;
+                    qaRemainingOffer = qaMerchantFront.childItems.FirstOrDefault(item => !GeneralHelper.IsItemOwned(item));
+                    Require(qaRemainingOffer != null && store.playerCash < 10000 && store.playerCash > 0 &&
+                        MerchantOffers().SequenceEqual(qaMerchantOffers.Where(row => !ReferenceEquals(row.Item, qaMerchantPurchase))),
+                        "buying with both visitors present changed another offer or did not charge the shared balance");
+                    qaOwnedBeforeReturn = qaStockBeforeSharedMerchant.GetValueOrDefault(qaMerchantPurchase.identifier);
+                    qaPurchasedUnits = qaMerchantPurchase.unitCount;
+                    Record("PASS engineer purchase with both players present", $"entity={world.PointerIdentity(qaMerchantPurchase)} cash={store.playerCash} untouchedOffers={qaMerchantOffers.Length - 1}");
+                    independentFinishAt = now + 1.5;
+                    independentStep = 2;
                     break;
             }
             return;
@@ -505,6 +554,7 @@ internal sealed partial class NativeBackgroundQa
                 break;
             case 1:
                 if (map.Current?.Id != merchant || store.currentClientInstance == null || world.HasPendingWork) return;
+                if (independentSameSiteQa && peerSite != merchant) return;
                 if (!RunEngineerPurchase(session, now)) return;
                 qaMerchantPurchase = (GameItem)world.Objects[engineerEntity];
                 var groundSlot = entry.afterhourInventory.TryFindOneValidInventorySlot(qaMerchantPurchase);
@@ -522,6 +572,25 @@ internal sealed partial class NativeBackgroundQa
                 if (!independentMerchantResumeQa)
                 {
                     Require(QaResult(session.Native) == (ushort)ShopResult.Applied, "the ground move was rejected");
+                    if (independentSameSiteQa)
+                    {
+                        Require(map.Current?.Id == merchant && GeneralHelper.IsItemOwned(qaMerchantPurchase) &&
+                            entry.frontInvinvElement.childItems.Any(item => !GeneralHelper.IsItemOwned(item)),
+                            "the guest lost the engineering stock or paid item after the host returned");
+                        if (qaMerchantReturnMove == null)
+                        {
+                            qaMerchantReturnMove = FindJourneyGroundDrop(entry.afterhourInventory, qaMerchantPurchase);
+                            qaMerchantReturnMove.TryAcceptOnce();
+                            Require(QaWaiting(session.Native), "guest could not move the paid item after the host returned");
+                            return;
+                        }
+                        if (world.HasPendingWork) return;
+                        var position = qaMerchantPurchase.modifiedShape;
+                        Require(position.minX == qaMerchantReturnMove.itemGridShape.minX &&
+                            position.minY == qaMerchantReturnMove.itemGridShape.minY,
+                            "the guest's new ground position was not confirmed after the host returned");
+                        Record("PASS guest engineer continued after first return", $"entity={world.PointerIdentity(qaMerchantPurchase)} cash={store.playerCash} moved to ({position.minX},{position.minY})");
+                    }
                     if (independentReconnectQa)
                     {
                         ModHelper.WriteModDataFileText("probably_coop", MerchantReconnectFixture,
@@ -574,9 +643,12 @@ internal sealed partial class NativeBackgroundQa
             .Select(item => (grid, item, item.unitCount, item.modifiedShape.minX, item.modifiedShape.minY,
                 (int)item.modifiedShape.orientation, item.modifiedShape.flipped))).ToArray();
 
-    private static int OwnedInQaShop(EmporiumEntry entry, string identifier) =>
+    private static IEnumerable<GameItem> OwnedQaShopItems(EmporiumEntry entry) =>
         entry.backInvinvElement.childItems.Concat(entry.invElement.childItems).Concat(entry.showcaseElement.childItems)
             .Concat(entry.frontInvinvElement.childItems)
-            .Where(item => item.identifier == identifier && GeneralHelper.IsItemOwned(item)).Sum(item => item.unitCount);
+            .Where(GeneralHelper.IsItemOwned);
+
+    private static int OwnedInQaShop(EmporiumEntry entry, string identifier) =>
+        OwnedQaShopItems(entry).Where(item => item.identifier == identifier).Sum(item => item.unitCount);
 }
 #endif

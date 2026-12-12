@@ -158,7 +158,7 @@ internal sealed partial class NativeWorld
         var location = AfterhourLocation.Get(position.Site);
         if (location == null) return null;
         return (location, TravelProof(partner, position), peerGeneration,
-            siteLedger.At(position.Site)?.childItems.Count > 0);
+            NativeActorTravelReturn.HasLooseGroundItems(siteLedger.At(position.Site)));
     }
 
     internal ShopResult ReturnOfflinePartner(string proof, ulong expectedPeerGeneration)
@@ -231,7 +231,7 @@ internal sealed partial class NativeWorld
     {
         if (!siteLedger.TryPrepareLeave((int)actor, position, out var leaving))
             return (ushort)ShopResult.Unavailable;
-        if (leaving.LastVisitor && !confirmed && leaving.State.childItems.Count != 0)
+        if (leaving.LastVisitor && !confirmed && NativeActorTravelReturn.HasLooseGroundItems(leaving.State))
             return (ushort)ShopResult.Stale;
         var location = AfterhourLocation.Get(position.Site);
         bool merchant = location is DrJacksonLocation;

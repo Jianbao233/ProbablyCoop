@@ -615,32 +615,37 @@ internal sealed partial class NativeBackgroundQa
 
     private uint engineerEntity;
     private int engineerCash,engineerPrice;
-    private bool RunEngineerPurchase(CoopSession session,double now)
+    private bool RunEngineerPurchase(CoopSession session,double now) =>
+        RunCounterPurchase(session, now, "shared-engineer-buy");
+
+    private bool RunCounterPurchase(CoopSession session,double now,string receipt,string itemKind=null)
     {
+        if(now<destinationNext) return false;
         var world=NativeWorld.Guest; var entry=EmporiumEntry.Instance; var store=PlayerStore.Instance;
         if(destinationStep==0)
         {
-            var product=entry.frontInvinvElement.childItems.Where(i=>!GeneralHelper.IsItemOwned(i) && i.GetNegociatedValue()>0 && i.GetNegociatedValue()<=store.playerCash)
+            var product=entry.frontInvinvElement.childItems.Where(i=>!GeneralHelper.IsItemOwned(i) &&
+                (itemKind==null || i.identifier==itemKind) && i.GetNegociatedValue()>0 && i.GetNegociatedValue()<=store.playerCash)
                 .OrderBy(i=>i.GetNegociatedValue()).FirstOrDefault();
-            Require(product!=null,"native engineer shop has no affordable fixture; cash="+store.playerCash);
-            Require(world.TryData(product,out var data),"engineer product identity missing"); engineerEntity=(uint)data["entity"];
+            Require(product!=null,"native counter has no affordable matching offer; cash="+store.playerCash);
+            Require(world.TryData(product,out var data),"counter product identity missing"); engineerEntity=(uint)data["entity"];
             var slot=entry.backInvinvElement.TryFindOneValidInventorySlot(product);
-            Require(slot?.IsValid()==true && slot.numTransfer==product.unitCount,"engineer product cannot fit offer counter");
-            slot.TryAcceptOnce(); Require(QaWaiting(session.Native),"engineer selection did not send native move");
+            Require(slot?.IsValid()==true && slot.targetItem==null && slot.numTransfer==product.unitCount,"selected product cannot fit offer counter");
+            slot.TryAcceptOnce(); Require(QaWaiting(session.Native),"offer selection did not send native move");
             destinationStep=1; destinationDeadline=now+15; return false;
         }
         if(destinationStep==1 || destinationStep==3)
         {
-            Require(now<destinationDeadline,"engineer command reply timed out");
+            Require(now<destinationDeadline,"counter command reply timed out");
             if(QaWaiting(session.Native)) return false;
-            Require(QaResult(session.Native)==(ushort)ShopResult.Applied,"engineer command failed: "+QaResult(session.Native)+" step="+destinationStep);
+            Require(QaResult(session.Native)==(ushort)ShopResult.Applied,"counter command failed: "+QaResult(session.Native)+" step="+destinationStep);
             destinationStep++; destinationNext=now+1; return false;
         }
-        Require(world.Objects.TryGetValue(engineerEntity,out var obj) && obj is GameItem,"engineer selected product disappeared");
+        Require(world.Objects.TryGetValue(engineerEntity,out var obj) && obj is GameItem,"selected counter product disappeared");
         var selected=(GameItem)obj;
         if(destinationStep==2)
         {
-            Require(selected.parentInventory==entry.backInvinvElement,"engineer selected product not in original offer counter");
+            Require(selected.parentInventory==entry.backInvinvElement,"selected product not in original offer counter");
             var ui=NegociationUIManager.Instance;
             store.currentNegociatedItem=selected; ui.UpdateUI(selected); ui.OpenUI();
             destinationStep=6; destinationNext=now+1; return false;
@@ -649,13 +654,13 @@ internal sealed partial class NativeBackgroundQa
         {
             engineerCash=store.playerCash; engineerPrice=(int)selected.GetNegociatedValue();
             var button=(TabletButton)AccessTools.Field(typeof(NegociationUIManager),"primaryButton").GetValue(NegociationUIManager.Instance);
-            Require(button?.Interactable==true,"engineer native purchase button unavailable");
-            button.button.onClick.Invoke(); Require(QaWaiting(session.Native),"engineer native buy button did not send trade");
+            Require(button?.Interactable==true,"native purchase button unavailable");
+            button.button.onClick.Invoke(); Require(QaWaiting(session.Native),"native buy button did not send trade");
             destinationStep=3; destinationDeadline=now+15; return false;
         }
         if(!GeneralHelper.IsItemOwned(selected) || store.playerCash!=engineerCash-engineerPrice)
-        { Require(now<destinationDeadline,"engineer purchase ownership/cash failed to converge"); return false; }
-        Record("PASS shared-engineer-buy","original offer counter and tablet button; cash="+engineerCash+"->"+store.playerCash+" entity="+engineerEntity+" now owned");
+        { Require(now<destinationDeadline,"counter purchase ownership/cash failed to converge"); return false; }
+        Record("PASS " + receipt,"original offer counter and tablet button; cash="+engineerCash+"->"+store.playerCash+" entity="+engineerEntity+" now owned");
         return true;
     }
 }

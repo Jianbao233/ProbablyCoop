@@ -18,6 +18,8 @@ internal static class NativeActorCheckpoint
     internal const string ModDataKey = "probably_coop:actor_checkpoint_v1";
     internal const string PartnerSetupDataKey = "probably_coop.partner_setup.v1";
     internal const int SchemaVersion = 2;
+    internal const int DefaultNightEatingBalance = 200;
+    private const string PartnerNightEatingBalanceField = "partnerNightEatingBalance";
     internal const int MaximumPartnerSetupCharacters = 8192;
     internal const int MaximumEnvelopeCharacters = 16 * 1024 * 1024;
     internal const int MaximumSlotBytes = 64 * 1024 * 1024;
@@ -33,6 +35,14 @@ internal static class NativeActorCheckpoint
         "hirelingInvJSON", "vendingMachineInvJSON", "vendingFountainInvJSON", "trashcanInvJSON",
         "docInvJSON", "cassettePlayerInvJSON"
     };
+    private const string NativeStashInventoryField = "dumpingGroundStashInvJSON";
+    private static readonly Dictionary<string, string> NativeSaveCarriers = new Dictionary<string, string>(StringComparer.Ordinal) {
+        ["mainInvJSON"] = "save_bag", ["backInvJSON"] = "back_inv_save_bag",
+        ["hiddenInvJSON"] = "hidden_save_bag", ["showcaseInvJSON"] = "showcase_save_bag",
+        ["soldInvJSON"] = "sold_save_bag", ["hirelingInvJSON"] = "save_bag",
+        ["vendingMachineInvJSON"] = "save_bag", ["vendingFountainInvJSON"] = "save_bag",
+        ["cassettePlayerInvJSON"] = "save_bag", [NativeStashInventoryField] = "save_bag"
+    };
     private static readonly string[] NativeActorFields = {
         "playerName", "healthData", "startingPerks", "appraiserLevel", "appraisalProgress",
         "appraisalPromotionDeclined", "appraisalPromotionDay", "appraisalBlacklist", "scavengingAttempts",
@@ -47,18 +57,29 @@ internal static class NativeActorCheckpoint
         internal readonly Guid Checkpoint;
         internal readonly string Encoded;
         private readonly JObject data;
+        private readonly HashSet<int> expectedMaterializedItems;
         private int writeTicket;
         internal JObject Personal => (JObject)data["personal"].DeepClone();
         internal JArray Roots => (JArray)data["roots"].DeepClone();
         internal JArray SelectedBackpacks => (JArray)data["selectedBackpacks"].DeepClone();
         internal string PartnerSetup => SetupText(data["partnerSetup"]);
         internal string OpeningMods => data["openingMods"] == null ? null : OpeningModsText(Text(data["openingMods"]));
-        internal Envelope(Guid run, int slot, int day, Guid checkpoint, JObject value)
+        internal int PartnerNightEatingBalance => data[PartnerNightEatingBalanceField] is { } balance
+            ? ValidateNightEatingBalance(Int(balance)) : DefaultNightEatingBalance;
+        internal Envelope(Guid run, int slot, int day, Guid checkpoint, JObject value, HashSet<int> expectedMaterializedItems)
         {
             Run = run; Slot = slot; Day = day; Checkpoint = checkpoint;
             data = (JObject)value.DeepClone();
+            this.expectedMaterializedItems = expectedMaterializedItems;
             Encoded = data.ToString(Formatting.None);
             if (Encoded.Length > MaximumEnvelopeCharacters) throw Invalid("envelope size");
+        }
+        internal void RequireMaterializedItems(IEnumerable<int> actual)
+        {
+            if (expectedMaterializedItems == null) throw Invalid("missing native hydration proof");
+            var missing = expectedMaterializedItems.Except(actual).Take(8).ToArray();
+            if (missing.Length != 0)
+                throw Invalid("native load did not restore saved item IDs " + string.Join(", ", missing));
         }
         internal void AuthorizeFreshCapture(object authority)
         {
@@ -96,7 +117,7 @@ internal static class NativeActorCheckpoint
     // This codec never calls EncodeNodes; it cannot certify capture side effects.
     internal static Envelope Create(Guid run, int slot, int day, JObject personal,
         JArray roots, JArray selectedBackpacks, IEnumerable<int> sharedItemIds, string partnerSetup = null,
-        string openingMods = null)
+        string openingMods = null, int partnerNightEatingBalance = DefaultNightEatingBalance)
     {
         var value = new JObject { ["schema"] = SchemaVersion, ["run"] = run.ToString("D"),
             ["slot"] = slot, ["day"] = day, ["checkpoint"] = Guid.NewGuid().ToString("D"),
@@ -104,6 +125,8 @@ internal static class NativeActorCheckpoint
             ["roots"] = roots?.DeepClone(), ["selectedBackpacks"] = selectedBackpacks?.DeepClone(),
             ["partnerSetup"] = partnerSetup == null ? JValue.CreateNull() : new JValue(partnerSetup) };
         if (openingMods != null) value["openingMods"] = openingMods;
+        if (partnerNightEatingBalance != DefaultNightEatingBalance)
+            value[PartnerNightEatingBalanceField] = ValidateNightEatingBalance(partnerNightEatingBalance);
         var envelope = Decode(value.ToString(Formatting.None), sharedItemIds);
         envelope.AuthorizeFreshCapture(FreshWriteAuthority);
         return envelope;
@@ -128,13 +151,23 @@ internal static class NativeActorCheckpoint
     internal static Envelope Decode(string encoded, IEnumerable<int> sharedItemIds)
         => DecodeWithCarryIds(encoded, sharedItemIds, out _);
 
-    private static Envelope DecodeWithCarryIds(string encoded, IEnumerable<int> sharedItemIds, out HashSet<int> carryIds)
+    private static Envelope DecodeWithCarryIds(string encoded, IEnumerable<int> sharedItemIds, out HashSet<int> carryIds,
+        HashSet<int> expectedMaterializedItems = null)
     {
         var value = Parse(encoded, MaximumEnvelopeCharacters);
         if (Int(value["schema"]) != SchemaVersion) throw Invalid("unsupported actor checkpoint schema; create a new cooperative run");
-        const string fields = "schema run slot day checkpoint phase personal roots selectedBackpacks partnerSetup";
-        Keys(value, value["openingMods"] == null ? fields : fields + " openingMods");
-        if (value["openingMods"] != null) OpeningModsText(Text(value["openingMods"]));
+        string fields = "schema run slot day checkpoint phase personal roots selectedBackpacks partnerSetup";
+        if (value["openingMods"] != null)
+        {
+            OpeningModsText(Text(value["openingMods"]));
+            fields += " openingMods";
+        }
+        if (value[PartnerNightEatingBalanceField] is { } balance)
+        {
+            ValidateNightEatingBalance(Int(balance));
+            fields += " " + PartnerNightEatingBalanceField;
+        }
+        Keys(value, fields);
         if (Text(value["phase"]) != "settled") throw Invalid("phase");
         SetupText(value["partnerSetup"]);
         var run = Identity(value["run"]); var checkpoint = Identity(value["checkpoint"]);
@@ -146,7 +179,8 @@ internal static class NativeActorCheckpoint
             personal["actors"] is not JArray actors || actors.Count != 2) throw Invalid("personal pair");
         NativeActorState.Deserialize(actors[0]); NativeActorState.Deserialize(actors[1]);
         ValidateRoots(value, sharedItemIds, out carryIds);
-        return new Envelope(run, slot, day, checkpoint, value);
+        expectedMaterializedItems?.UnionWith(carryIds);
+        return new Envelope(run, slot, day, checkpoint, value, expectedMaterializedItems);
     }
 
     // One synchronous write attempt, on the game thread. The caller controls
@@ -257,8 +291,9 @@ internal static class NativeActorCheckpoint
         if (receipt == null || expectedRun == Guid.Empty || expectedSlot < 0 || expectedDay < 0 ||
             receipt.Run != expectedRun || receipt.Slot != expectedSlot || receipt.Day != expectedDay)
             throw Invalid("loaded native identity");
-        var sharedIds = ReadSharedIds(receipt.NativeInventories);
-        var decoded = DecodeWithCarryIds(receipt.Encoded, sharedIds, out var carryIds);
+        var expectedMaterializedItems = new HashSet<int>();
+        var sharedIds = ReadSharedIds(receipt.NativeInventories, expectedMaterializedItems);
+        var decoded = DecodeWithCarryIds(receipt.Encoded, sharedIds, out var carryIds, expectedMaterializedItems);
         if (decoded.Run != receipt.Run || decoded.Slot != receipt.Slot || decoded.Day != receipt.Day ||
             expectedCheckpoint.HasValue && decoded.Checkpoint != expectedCheckpoint.Value)
             throw Invalid("loaded world/actor pair");
@@ -384,7 +419,10 @@ internal static class NativeActorCheckpoint
                     }
                     break;
                 default:
-                    if (NativeInventoryFields.Contains(name)) receipt.NativeInventories.Add(name, body.Read<string>());
+                    // The stash was added in 101. Its contents participate in
+                    // ID validation when present, including in imported saves.
+                    if (name == NativeStashInventoryField || NativeInventoryFields.Contains(name))
+                        receipt.NativeInventories.Add(name, body.Read<string>());
                     else if (readPreview?.Invoke(body, name) != true) body.Skip();
                     break;
             }
@@ -464,7 +502,8 @@ internal static class NativeActorCheckpoint
         using (var reader = ES3Reader.Create(bytes, settings)) return ReadReceipt(reader);
     }
 
-    private static HashSet<int> ReadSharedIds(IEnumerable<KeyValuePair<string, string>> inventories)
+    private static HashSet<int> ReadSharedIds(IEnumerable<KeyValuePair<string, string>> inventories,
+        HashSet<int> expectedMaterializedItems = null)
     {
         var ids = new HashSet<int>();
         var fixtures = new HashSet<int>();
@@ -490,7 +529,14 @@ internal static class NativeActorCheckpoint
                         entry.Key == "cassettePlayerInvJSON" && id == -103 && identifier == "cassette_player";
                     if (!known || !fixtures.Add(id)) throw Invalid("native fixture ID");
                 }
-                if (id > 0) ids.Add(id);
+                if (id <= 0) continue;
+                ids.Add(id);
+                // SaveGame attaches each encoded inventory to a synthetic root, then
+                // DecodeSaveItem destroys that carrier after moving the contents out.
+                bool carrier = index == 0 && NativeSaveCarriers.TryGetValue(entry.Key, out string root) &&
+                    string.Equals((string)node["identifier"], root, StringComparison.Ordinal);
+                if (!carrier && expectedMaterializedItems != null && !expectedMaterializedItems.Add(id))
+                    throw Invalid("duplicate native inventory item ID " + id + " in " + entry.Key);
             }
         }
         return ids;
@@ -594,6 +640,9 @@ internal static class NativeActorCheckpoint
         if (result < int.MinValue || result > int.MaxValue) throw Invalid("integer range");
         return (int)result;
     }
+    internal static int ValidateNightEatingBalance(int balance) => balance is >= -1000 and <= 2000
+        ? balance : throw Invalid("partner night eating balance");
+
     private static long Long(JToken value) => value?.Type == JTokenType.Integer &&
         long.TryParse(value.ToString(Formatting.None), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long result)
         ? result : throw Invalid("integer");

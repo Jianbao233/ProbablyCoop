@@ -34,16 +34,39 @@ internal sealed partial class NativeWorld
     private static readonly FieldInfo[] OutingEventFields=typeof(AfterhourActiveEvent).GetFields(BusinessFlags).Where(BusinessValue).ToArray();
     private static readonly FieldInfo[] ExchangeFields=typeof(ExchangeManager).GetFields(BusinessFlags).Where(BusinessValue).ToArray();
     private static readonly FieldInfo ActiveEvents=AccessTools.Field(typeof(StoreEventManager),"activeEvents");
+    private static readonly FieldInfo PricingEvents=AccessTools.Field(typeof(StoreEventManager),"pricingEvents");
     internal int NormalCustomers { get; private set; }
     private JObject business;
     private static JObject BusinessFields(object value,FieldInfo[] fields)
     {
         var data=new JObject(); foreach(var f in fields) data[f.Name]=NativeSnapshotCodec.FieldValue(f.GetValue(value)); return data;
     }
-    private static void ReadBusinessFields(object target,FieldInfo[] fields,JObject data)
+    private static void ReadBusinessFields(object target,FieldInfo[] fields,JObject data,Predicate<FieldInfo> skip=null)
     {
         if(data.Count!=fields.Length) throw new InvalidOperationException("Business field contract mismatch");
-        foreach(var f in fields) { var v=data[f.Name]; if(v==null) throw new InvalidOperationException("Missing business field"); f.SetValue(target,v.Type==JTokenType.Null ? null : v.ToObject(f.FieldType)); }
+        foreach(var f in fields)
+        {
+            var v=data[f.Name];
+            if(v==null) throw new InvalidOperationException("Missing business field");
+            if(skip?.Invoke(f)==true) continue;
+            f.SetValue(target,v.Type==JTokenType.Null ? null : v.ToObject(f.FieldType));
+        }
+    }
+    private static bool IsLocalEventPriceCache(FieldInfo field) => field.Name is
+        "pricingEventsFrame" or "pricingEventsVersion" or "activeEventsVersion";
+    private static object CaptureEventManagerField(FieldInfo field,object source)
+    {
+        // Preserve the accepted field shape while keeping process-local frame
+        // and cache versions out of the changing business state.
+        if(!IsLocalEventPriceCache(field)) return field.GetValue(source);
+        return field.Name=="activeEventsVersion" ? 0 : -1;
+    }
+    private static void ReplaceActiveStoreEvents(StoreEventManager manager,List<StoreEvent> events)
+    {
+        ActiveEvents.SetValue(manager,events);
+        // Vanilla bumps its version when changing active events. The replica
+        // swaps the list directly and must invalidate its local cache as well.
+        PricingEvents?.SetValue(manager,null);
     }
     private static JObject CaptureBusiness(NativeDeferredFields deferred,bool includePersonal=true)
     {
@@ -61,7 +84,7 @@ internal sealed partial class NativeWorld
             ["upgrades"]=new JObject(store.networkUpgrade.Select(p=>new JProperty(p.Key,Fields(p.Value,UpgradeFields)))),
             ["clientData"]=Fields(store.storeClientData,ClientDataFields),
             ["station"]=Fields(StoreStation.Instance,StationFields),
-            ["eventManager"]=Fields(StoreStation.Instance.storeEventManager,EventManagerFields),
+            ["eventManager"]=deferred.CaptureBusinessFields(StoreStation.Instance.storeEventManager,EventManagerFields,CaptureEventManagerField),
             ["activeEvents"]=new JArray(((List<StoreEvent>)ActiveEvents.GetValue(StoreStation.Instance.storeEventManager)).Select(e=>CaptureEvent(e,deferred))),
             ["futureEvents"]=new JArray(StoreStation.Instance.storeEventManager.futurEvents.Select(e=>CaptureEvent(e,deferred))),
             ["clientManager"]=Fields(store.storeClientManager,ClientManagerFields),
@@ -144,8 +167,9 @@ internal sealed partial class NativeWorld
             store.startingPerks=startingPerks;
         }
         if(changed.Contains("station")) ReadBusinessFields(StoreStation.Instance,StationFields,(JObject)data["station"]);
-        if(changed.Contains("eventManager")) ReadBusinessFields(StoreStation.Instance.storeEventManager,EventManagerFields,(JObject)data["eventManager"]);
-        if(newsChanged) ActiveEvents.SetValue(StoreStation.Instance.storeEventManager,((JArray)data["activeEvents"]).Cast<JObject>().Select(ReadEvent).ToList());
+        if(changed.Contains("eventManager")) ReadBusinessFields(StoreStation.Instance.storeEventManager,EventManagerFields,
+            (JObject)data["eventManager"],IsLocalEventPriceCache);
+        if(newsChanged) ReplaceActiveStoreEvents(StoreStation.Instance.storeEventManager,((JArray)data["activeEvents"]).Cast<JObject>().Select(ReadEvent).ToList());
         if(changed.Contains("futureEvents")) StoreStation.Instance.storeEventManager.futurEvents=((JArray)data["futureEvents"]).Cast<JObject>().Select(ReadEvent).ToList();
         if(changed.Contains("clientManager")) ReadBusinessFields(store.storeClientManager,ClientManagerFields,(JObject)data["clientManager"]);
         if(changed.Contains("clientQueue")) store.storeClientManager.clientStack=((JArray)data["clientQueue"]).Cast<JObject>().Select(client=>ReadClient(client)).ToList();

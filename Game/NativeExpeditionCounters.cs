@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
+using UnityEngine;
 
 namespace ProbablyCoop;
 
@@ -22,6 +23,7 @@ internal sealed class NativeExpeditionCounters
         internal PlayerStore.PlayerLocation Location;
         internal StoreClientInstance Customer, PreviousCustomer;
         internal GameItem DealItem, TabletItem, SelectedItem;
+        internal StockPages Pages;
         internal bool Arrived;
 
         internal Counters(GameGridInventory front, GameGridInventory back, GameGridInventory buffer, PlayerStore.PlayerLocation location)
@@ -30,6 +32,45 @@ internal sealed class NativeExpeditionCounters
             Back = back;
             Buffer = buffer;
             Location = location;
+        }
+    }
+
+    // The native stock pages are global to the current counters and client.
+    // Keep the two bindings' grids apart without clearing either client's stock.
+    private sealed class StockPages
+    {
+        private static readonly Type Helper = typeof(StockPageHelper);
+
+        private readonly EmporiumEntry owner = ModReflect.GetStatic<EmporiumEntry>(Helper, "owner");
+        private readonly StoreClient client = ModReflect.GetStatic<StoreClient>(Helper, "client");
+        private readonly GameGridInventory[] pool = ModReflect.GetStatic<List<GameGridInventory>>(Helper, "pool").ToArray();
+        private readonly GameGridInventory[] pages = ModReflect.GetStatic<List<GameGridInventory>>(Helper, "pages").ToArray();
+        private readonly int current = ModReflect.GetStatic<int>(Helper, "current");
+        private readonly bool stockingAhead = ModReflect.GetStatic<bool>(Helper, "stockingAhead");
+
+        internal static void Restore(StockPages state)
+        {
+            ModReflect.SetStatic(Helper, "owner", state?.owner);
+            ModReflect.SetStatic(Helper, "client", state?.client);
+            ModReflect.SetStatic(Helper, "current", state?.current ?? 0);
+            ModReflect.SetStatic(Helper, "stockingAhead", state?.stockingAhead ?? false);
+            ReplaceGrids("pool", state?.pool);
+            ReplaceGrids("pages", state?.pages);
+        }
+
+        private static void ReplaceGrids(string member, GameGridInventory[] grids)
+        {
+            var list = ModReflect.GetStatic<List<GameGridInventory>>(Helper, member);
+            list.Clear();
+            if (grids != null) list.AddRange(grids);
+        }
+
+        internal void DestroyEmptyPool()
+        {
+            if (pages.Length != 0 || pool.Any(grid => grid.childItems.Count != 0))
+                throw new InvalidOperationException("Cannot release the engineering shop's occupied stock pages.");
+            foreach (var grid in pool)
+                UnityEngine.Object.Destroy(grid.handler.gameObject);
         }
     }
 
@@ -51,6 +92,7 @@ internal sealed class NativeExpeditionCounters
     private readonly PlayerStore store;
     private readonly TreeNodeRender parked;
     private readonly Counters shop;
+    private readonly bool stockPaging;
     private Counters merchant, bound, shown;
     private bool stockingMerchant;
 
@@ -61,6 +103,7 @@ internal sealed class NativeExpeditionCounters
         this.entry = entry;
         this.parked = parked;
         store = PlayerStore.Instance;
+        stockPaging = NativePlatform.IsAudited101Runtime;
         shop = new Counters(entry.frontInvinvElement, entry.backInvinvElement, entry.backInvinvElementCounter, store.playerLocation);
         bound = shown = shop;
     }
@@ -112,6 +155,12 @@ internal sealed class NativeExpeditionCounters
         bound.Arrived = store.isClientArrived;
         bound.TabletItem = tablet.currentNegociatedItem;
         bound.SelectedItem = (GameItem)TabletSelection.GetValue(tablet);
+        if (stockPaging)
+        {
+            bound.Pages = new StockPages();
+            StockPages.Restore(next.Pages);
+            next.Pages = null;
+        }
 
         FrontField.SetValue(entry, next.Front);
         BackField.SetValue(entry, next.Back);
@@ -152,16 +201,71 @@ internal sealed class NativeExpeditionCounters
         // These are the authority steps in DrJacksonLocation.Arrive. Its
         // window activation, sprite and stage positioning run in presentation.
         entry.ExpandFrontCounterGrid();
+        if (stockPaging)
+        {
+            FitMerchantCounterAboveBag();
+            StockPageHelper.BeginStockingAhead();
+        }
         stockingMerchant = true;
         try
         {
             if (AfterhourEvents.IsActive("special_stock")) StoreClientList.PlaceInventorSpecialStock();
             else StoreClientList.PlaceInventorInventory();
         }
-        finally { stockingMerchant = false; }
+        finally
+        {
+            stockingMerchant = false;
+            if (stockPaging) StockPageHelper.EndStockingAhead();
+        }
         store.currentClientInstance = StoreClientInstance.CreateClientInstance(StoreClientList.CreateInventor());
+        if (stockPaging) StockPageHelper.AdoptPages(store.currentClientInstance?.GetClientBlueprint());
         store.isClientArrived = true;
         store.daySinceLastBrowseUpgrade = 0;
+    }
+
+    private void FitMerchantCounterAboveBag()
+    {
+        var canvas = RenderHandler.current?.windowUICanvasObject?.GetComponent<RectTransform>();
+        var bag = entry.afterhourWindow;
+        var frontWindow = entry.frontInvWindow;
+        if (canvas == null || bag == null || frontWindow?.childElement == null) return;
+        var size = canvas.sizeDelta;
+        var pitch = UISettings.current.gridSize;
+        if (size.x <= 0 || size.y <= 0 || pitch <= 0) return;
+        int width = (int)size.x, height = (int)size.y;
+        var location = MapUIManager.Instance.Current as DrJacksonLocation;
+        var front = location?.GetFrontCounterPosition(width, height);
+        if (!front.HasValue) return;
+
+        // The window can still be attached to the home counter while the
+        // merchant is stocked. Measure its padding and the new grid separately.
+        var frontGrid = merchant.Front;
+        int widthPadding = frontWindow.widthPixels - frontWindow.childElement.widthPixels;
+        int heightPadding = frontWindow.heightPixels - frontWindow.childElement.heightPixels;
+        var bagPosition = entry.GetAfterhourWindowPosition(width, height);
+        int rows = MerchantCounterRows(frontGrid.inventoryShape.height, pitch, front.Value,
+            frontGrid.widthPixels + widthPadding, heightPadding, bagPosition, bag.widthPixels);
+        if (rows < frontGrid.inventoryShape.height)
+        {
+            frontGrid.SetShape(frontGrid.inventoryShape.width, rows);
+            frontGrid.Validate();
+        }
+    }
+
+    private static int MerchantCounterRows(int rows, int pitch, Vector2 frontPosition, int frontWidth,
+        int heightPadding, Vector2 bagPosition, int bagWidth)
+    {
+        if (pitch <= 0 || rows <= 10 || bagPosition.x + bagWidth <= frontPosition.x ||
+            frontPosition.x + frontWidth <= bagPosition.x) return rows;
+        int availableRows = (int)Math.Floor((frontPosition.y - bagPosition.y - 4f - heightPadding) / pitch);
+        return Math.Min(rows, Math.Max(10, availableRows));
+    }
+
+    internal void OpenMerchantPages()
+    {
+        if (!stockPaging || merchant == null || !ReferenceEquals(shown, merchant) || !ReferenceEquals(bound, merchant)) return;
+        var customer = store.currentClientInstance?.GetClientBlueprint();
+        if (StockPageHelper.GetPageCount(customer) > 1) NegociationUIManager.Instance?.OpenUI();
     }
 
     internal void IncludeShopCounterGoods(List<GameItem> owned)
@@ -208,6 +312,7 @@ internal sealed class NativeExpeditionCounters
     {
         if (merchant == null || !ReferenceEquals(bound, merchant))
             throw new InvalidOperationException("Native merchant cleanup needs its own bound counters.");
+        if (stockPaging) StockPageHelper.Clear();
         entry.ClearFrontInvNonOwned();
         entry.ClearBackInvNonOwned();
     }
@@ -217,6 +322,7 @@ internal sealed class NativeExpeditionCounters
         RequireDetachedMerchant();
         if (merchant.Front.childItems.Count != 0 || merchant.Back.childItems.Count != 0 || merchant.Buffer.childItems.Count != 0)
             throw new InvalidOperationException("Cannot release an engineering shop with items.");
+        merchant.Pages?.DestroyEmptyPool();
         UnityEngine.Object.Destroy(merchant.Front.handler.gameObject);
         UnityEngine.Object.Destroy(merchant.Back.handler.gameObject);
         UnityEngine.Object.Destroy(merchant.Buffer.handler.gameObject);

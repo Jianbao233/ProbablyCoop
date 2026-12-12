@@ -22,9 +22,9 @@ static class CheckpointLogicTests
         ["identifier"] = "fixture", ["unitCount"] = 1, ["childItems"] = new JArray(), ["childItemInventoryNode"] = new JArray() };
     static JObject Save(params JObject[] nodes) => new JObject { ["saveItems"] = new JArray(nodes) };
     static NativeActorCheckpoint.Envelope Make(JArray roots = null, JArray selected = null, int[] shared = null, string setup = null,
-        string openingMods = null)
+        string openingMods = null, int partnerNightEatingBalance = NativeActorCheckpoint.DefaultNightEatingBalance)
         => NativeActorCheckpoint.Create(Run, 5, 7, Personal(), roots ?? Roots(), selected ?? new JArray(null, null),
-            shared ?? Array.Empty<int>(), setup, openingMods);
+            shared ?? Array.Empty<int>(), setup, openingMods, partnerNightEatingBalance);
     static PlayerStore Store() => new PlayerStore { runID = Run.ToString("D"), saveSlotId = 5 };
     static NativeActorCheckpoint.Receipt Receipt(NativeActorCheckpoint.Envelope e) => new NativeActorCheckpoint.Receipt {
         Run = e.Run, Slot = e.Slot, Day = e.Day, CurrentUniqueId = 100, Encoded = e.Encoded,
@@ -51,6 +51,21 @@ static class CheckpointLogicTests
         var e = Make(); var store = Store();
         Check(NativeActorCheckpoint.Decode(e.Encoded, Array.Empty<int>()).Checkpoint == e.Checkpoint, "personal and six empty roots roundtrip");
         Check(Make().Checkpoint != e.Checkpoint, "fresh save nonce");
+        Check(JObject.Parse(e.Encoded)["partnerNightEatingBalance"] == null &&
+            e.PartnerNightEatingBalance == 200, "old checkpoint defaults the unrecorded partner night eating balance");
+        var eating = Make(partnerNightEatingBalance: -400);
+        Check(NativeActorCheckpoint.DecodeReceipt(Receipt(eating), Run, 5, 7).PartnerNightEatingBalance == -400 &&
+            JToken.DeepEquals(eating.Personal, e.Personal), "partner night eating survives disk without changing personal wire state");
+        var wrongEating = Receipt(eating);
+        var tamperedEating = JObject.Parse(eating.Encoded);
+        tamperedEating["partnerNightEatingBalance"] = 0;
+        wrongEating.Encoded = tamperedEating.ToString(Newtonsoft.Json.Formatting.None);
+        Fail(() => NativeActorCheckpoint.VerifyReceipt(eating, wrongEating), "native read-back cannot acknowledge a different partner balance");
+        Fail(() => Make(partnerNightEatingBalance: -1001), "reject partner balance below native minimum");
+        Fail(() => Make(partnerNightEatingBalance: 2001), "reject partner balance above native maximum");
+        tamperedEating["partnerNightEatingBalance"] = "400";
+        Fail(() => NativeActorCheckpoint.Decode(tamperedEating.ToString(), Array.Empty<int>()),
+            "partner balance must be an integer");
         var returned = e.Roots; returned.RemoveAt(0);
         Check(e.Roots.Count == 6, "detached envelope output");
         NativeActorCheckpoint.VerifyReceipt(e, Receipt(e)); Check(true,"matching native receipt");
@@ -95,6 +110,21 @@ static class CheckpointLogicTests
         Fail(()=>Make(selected:new JArray(9,null)),"dangling selected backpack");
         e = Make(roots); bad=Receipt(e); bad.CurrentUniqueId=0; Fail(()=>NativeActorCheckpoint.VerifyReceipt(e,bad),"ID generator cannot regress");
         bad=Receipt(e); bad.NativeInventories.Add("mainInvJSON",Save(Node(1)).ToString()); Fail(()=>NativeActorCheckpoint.VerifyReceipt(e,bad),"readback rechecks carry/shared ownership");
+        var stashSlot = Slot(e);
+        var player = (JObject)stashSlot["playerStore"]["value"];
+        NativeActorCheckpoint.Receipt ReadStashSlot()
+        {
+            using var reader = ES3Reader.Create(Encoding.UTF8.GetBytes(stashSlot.ToString()), new ES3Settings(false));
+            return NativeActorCheckpoint.ReadReceipt(reader);
+        }
+        Check(NativeActorCheckpoint.DecodeReceipt(ReadStashSlot(), Run, 5, 7).Checkpoint == e.Checkpoint,
+            "old checkpoint with no stash field still reads");
+        player["dumpingGroundStashInvJSON"] = Save(Node(2)).ToString();
+        Check(NativeActorCheckpoint.DecodeReceipt(ReadStashSlot(), Run, 5, 7).Checkpoint == e.Checkpoint,
+            "101 checkpoint with a distinct parked stash item reads");
+        player["dumpingGroundStashInvJSON"] = Save(Node(1)).ToString();
+        Fail(() => NativeActorCheckpoint.DecodeReceipt(ReadStashSlot(), Run, 5, 7),
+            "readback rejects the same item in a parked stash and a carried slot");
         CheckEffectAllocations();
         e=Make(); store=Store();
         Fail(()=>new NativeActorCheckpoint.Pending(store,7,e,()=>false),"singleplayer or unsettled rejected before staging");
@@ -195,7 +225,42 @@ static class CheckpointLogicTests
         using(var reader=ES3Reader.Create(Encoding.UTF8.GetBytes(file.ToString()),new ES3Settings(false)))
             Fail(()=>NativeActorCheckpoint.ReadReceipt(reader),"present null setup marker is not silently treated as unselected");
         VerifyOpeningMods(store);
+        VerifyMaterializedItems();
         Console.WriteLine("PASS "+count+" isolated checkpoint assertions; ES3 runtime NOT_RUN.");
+    }
+
+    static void VerifyMaterializedItems()
+    {
+        var roots = Roots();
+        roots[0]["save"] = Save(Node(1));
+        var checkpoint = Make(roots);
+        var receipt = Receipt(checkpoint);
+        JObject WithIdentifier(int id, string identifier, long uuid = 0)
+        {
+            var item = Node(id, uuid);
+            item["identifier"] = identifier;
+            return item;
+        }
+        receipt.NativeInventories["mainInvJSON"] = Save(WithIdentifier(90,"save_bag"), Node(2,1),
+            WithIdentifier(3,"save_bag",2)).ToString();
+        receipt.NativeInventories["soldInvJSON"] = Save(WithIdentifier(91,"sold_save_bag"), Node(4,1)).ToString();
+        receipt.NativeInventories["hirelingInvJSON"] = Save(WithIdentifier(90,"save_bag"), Node(5,1)).ToString();
+        receipt.NativeInventories["cassettePlayerInvJSON"] = Save(WithIdentifier(90,"save_bag"),
+            WithIdentifier(-103,"cassette_player",1),Node(6,2)).ToString();
+        receipt.NativeInventories["dumpingGroundStashInvJSON"] = Save(WithIdentifier(90,"save_bag"), Node(7,1)).ToString();
+        receipt.NativeInventories["docInvJSON"] = Save(WithIdentifier(-101,"dossier"), Node(8,1)).ToString();
+
+        var loaded = NativeActorCheckpoint.DecodeReceipt(receipt, Run, 5, 7);
+        var hydrated = Enumerable.Range(1,8).Append(200).ToArray();
+        loaded.RequireMaterializedItems(hydrated);
+        Check(loaded.Encoded == checkpoint.Encoded, "native hydration proof excludes discarded carriers and stays out of the save format");
+        foreach (int id in Enumerable.Range(1,8))
+            Fail(() => loaded.RequireMaterializedItems(hydrated.Where(item => item != id)),
+                "a partially hydrated checkpoint refuses missing saved ID " + id);
+        Fail(() => checkpoint.RequireMaterializedItems(hydrated), "an unverified in-memory capture cannot authorize a partial native load");
+        receipt.NativeInventories["backInvJSON"] = Save(WithIdentifier(92,"back_inv_save_bag"), Node(3,1)).ToString();
+        Fail(() => NativeActorCheckpoint.DecodeReceipt(receipt, Run, 5, 7),
+            "duplicate materialized identity is rejected even when reused synthetic carrier IDs are legal");
     }
 
     static void VerifyOpeningMods(PlayerStore store)

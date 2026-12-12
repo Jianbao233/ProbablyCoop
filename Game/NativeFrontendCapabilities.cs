@@ -21,7 +21,10 @@ internal static class NativeFrontendCapabilities
     {
         yield return AccessTools.Method(typeof(MachineChemFinisher),nameof(MachineChemFinisher.ChemFinisher));
         yield return AccessTools.Method(typeof(HydroponicDirectory),"PlantAnalyser");
-        yield return AccessTools.Method(typeof(MiscItemDirectory),nameof(MiscItemDirectory.ExpeditionLog));
+        // The 101 game removes this factory. Keep the older binding optional
+        // for the legacy runtime without taking a binary dependency on it.
+        var expeditionLog = AccessTools.Method(typeof(MiscItemDirectory), "ExpeditionLog");
+        if (expeditionLog != null) yield return expeditionLog;
         yield return AccessTools.Method(typeof(MiscItemDirectory),nameof(MiscItemDirectory.ExchangeDirective));
         yield return AccessTools.Method(typeof(AmenitiesItemDirectory),"AquaScan");
         yield return AccessTools.Method(typeof(MedsItemDirectory),"ChemScanner");

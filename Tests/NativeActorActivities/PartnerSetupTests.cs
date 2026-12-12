@@ -23,14 +23,15 @@ internal static class PartnerSetupTests
     {
         CheckDraftOwnership();
         var native = StartingPerkList.AllPerkDefinitions();
-        Check(native.Count == 48, "exact native selectable definition count");
+        bool betaCatalog = typeof(PlayerStore).Assembly.GetType("SpecialistHelper") != null;
+        Check(native.Count == (betaCatalog ? 52 : 48), "exact native selectable definition count");
         Check(native.All(perk => NativeActorPartnerSetup.Classify(perk.id) is not (NativeActorPartnerSetup.PerkScope.Unknown or NativeActorPartnerSetup.PerkScope.RetiredDefinition)), "all selectable definitions classified");
-        Check(native.Count(perk => NativeActorPartnerSetup.Classify(perk.id) == NativeActorPartnerSetup.PerkScope.Personal) == 15, "personal query categories");
+        Check(native.Count(perk => NativeActorPartnerSetup.Classify(perk.id) == NativeActorPartnerSetup.PerkScope.Personal) == (betaCatalog ? 16 : 15), "personal query categories");
         Check(native.Count(perk => NativeActorPartnerSetup.Classify(perk.id) == NativeActorPartnerSetup.PerkScope.Mixed) == 12, "mixed categories");
-        Check(native.Count(perk => NativeActorPartnerSetup.Classify(perk.id) == NativeActorPartnerSetup.PerkScope.SharedShop) == 21, "shared shop categories");
+        Check(native.Count(perk => NativeActorPartnerSetup.Classify(perk.id) == NativeActorPartnerSetup.PerkScope.SharedShop) == (betaCatalog ? 24 : 21), "shared shop categories");
         foreach (string id in new[] { "loan", "debt", "unsubscribed", "speedy", "expedition_organizer" })
             Check(NativeActorPartnerSetup.Classify(id) == NativeActorPartnerSetup.PerkScope.RetiredDefinition, "retired constant: " + id);
-        Check(NativeActorPartnerSetup.Catalog().Count == 27, "only supported personal and mixed choices");
+        Check(NativeActorPartnerSetup.Catalog().Count == (betaCatalog ? 28 : 27), "only supported personal and mixed choices");
         Check(NativeActorPartnerSetup.ValidateSelection(Array.Empty<string>()).Length == 0, "empty choice permitted");
         Reject<InvalidDataException>(() => NativeActorPartnerSetup.ValidateSelection(new[] { "saving" }), "shared startup cannot be bought twice");
         Reject<InvalidDataException>(() => NativeActorPartnerSetup.ValidateSelection(new[] { "other_mod" }), "unknown mod perk unsupported");
@@ -48,6 +49,15 @@ internal static class PartnerSetupTests
         CheckConflict("lucky", "unlucky", false);
         CheckConflict("maimed", "careful_scavenger", false);
         CheckConflict("convict", "convict", false);
+        if (betaCatalog)
+        {
+            foreach (var id in new[] { "secret_stash", "supplier_connection", "specialist" })
+                Check(openingPerks.ContainsKey(id) && !NativeActorPartnerSetup.Catalog().ContainsKey(id),
+                    id + " is available during shared opening only");
+            Check(NativeActorPartnerSetup.Catalog().ContainsKey("night_eating"), "night eating is a personal choice");
+            CheckConflict("specialist", "working_pipes", true);
+            CheckConflict("specialist", "sawyer_crew", false);
+        }
         Reject<InvalidDataException>(() => NativeActorPartnerSetup.ValidateSelection(new[] { "lucky", "careful_scavenger", "tinkerer", "diplomatic" }), "native point budget");
         Reject<InvalidDataException>(() => NativeActorPartnerSetup.ValidateSelection(new[] { "nicotine_addiction", "alcohol_addiction", "narcotic_addiction", "maimed", "illiterate" }), "native slot budget");
         var registry = (List<StartingPerk>)typeof(StartingPerkList).GetField("modPerks", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);

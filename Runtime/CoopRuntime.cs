@@ -37,6 +37,7 @@ internal sealed class CoopRuntime : MonoBehaviour
 #if PROBABLY_COOP_GRID_QA
     private readonly NativeBackgroundQa qa = NativeBackgroundQa.Create();
     private readonly NativeArchitectureQa architectureQa = NativeArchitectureQa.Create();
+    private readonly SteamLobbyQa steamLobbyQa = SteamLobbyQa.Create();
 #endif
 
     private void Update()
@@ -154,7 +155,15 @@ internal sealed class CoopRuntime : MonoBehaviour
                     int qaBind = NativeBackgroundQa.Enabled ? Array.IndexOf(args, "--probably-coop-qa-host-ip") : -1;
 #endif
                     if (join >= 0 && join + 1 < args.Length)
+                    {
+#if PROBABLY_COOP_GRID_QA
+                        int mapped = NativeBackgroundQa.Enabled ? Array.IndexOf(args, "--probably-coop-qa-mapped-guest") : -1;
+                        string endpoint = mapped >= 0 && mapped + 1 < args.Length ? args[mapped + 1] : null;
+                        room.Join(args[join + 1], endpoint);
+#else
                         room.Join(args[join + 1]);
+#endif
+                    }
 #if PROBABLY_COOP_GRID_QA
                     else if (qaBind >= 0 && qaBind + 1 < args.Length)
                         room.CreateLan(args[qaBind + 1]);
@@ -272,6 +281,7 @@ internal sealed class CoopRuntime : MonoBehaviour
             panel.Tick();
 #if PROBABLY_COOP_GRID_QA
             qa?.Tick(room, panel, shop, guest, inMenu);
+            if (inMenu) steamLobbyQa?.Tick(room);
 #endif
         }
         catch (Exception exception)
@@ -466,6 +476,14 @@ internal sealed class CoopRuntime : MonoBehaviour
             // before cleanup, even if subsequent disposal itself fails.
             Application.Quit();
             Debug.Log("[probably_coop] cooperative runtime shutdown requested before actor cleanup; no save");
+            // The loader removes Harmony patches before Unity tears down its
+            // persistent UI. Disarm native close callbacks in this exiting
+            // process while their audio and layout objects are still present.
+            foreach (var panel in FindObjectsByType<StoreUI>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                panel.isPaperUI = false;
+                panel.identifier = string.Empty;
+            }
             foreach(var root in closingScene.GetRootGameObjects())
                 if(root!=null)
                     try { root.SetActive(false); }

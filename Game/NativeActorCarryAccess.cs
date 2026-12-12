@@ -36,10 +36,10 @@ internal static class NativeActorCarryAccess
             // Complete all native metadata verification before the first patch.
             var targets = ValidateNativeAssembly();
             owner = frameworkHarmony;
-            installedTargets = targets.Where(target => target.Token != SetupToken).ToDictionary(target => target.Token);
+            installedTargets = targets.Where(target => target.Signature != SetupSignature).ToDictionary(target => target.Token);
             try
             {
-                foreach (var target in targets.Where(target => target.Token != SetupToken))
+                foreach (var target in targets.Where(target => target.Signature != SetupSignature))
                 {
                     // Record before Patch so a partially installed failing patch
                     // is also removed by rollback. No actor routing is live yet.
@@ -127,10 +127,12 @@ internal static class NativeActorCarryAccess
     private static Target[] ValidateNativeAssembly()
     {
         var module = typeof(EmporiumEntry).Module;
-        if (!NativePlatform.MatchesActorModule(module, ExpectedMvid)) throw Invalid("Native actor carry module MVID changed");
+        bool beta = NativePlatform.MatchesAudited101Module(module);
+        if (!beta && !NativePlatform.MatchesActorModule(module, ExpectedMvid)) throw Invalid("Native actor carry module MVID changed");
         using (var stream = File.OpenRead(module.Assembly.Location))
         using (var sha = SHA256.Create())
-            if (BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "") != ExpectedAssemblySha256)
+            if (BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "") !=
+                (beta ? NativePlatform.Audited101AssemblySha256 : ExpectedAssemblySha256))
                 throw Invalid("Native actor carry assembly hash changed");
         foreach (string name in FieldNames)
         {
@@ -142,7 +144,7 @@ internal static class NativeActorCarryAccess
         }
         // The exact assembly hash pins the full audited method set. Only the
         // known methods are resolved here. The whole-module scan runs offline.
-        var targets = Manifest().ToDictionary(target => target.Token);
+        var targets = (NativePlatform.IsPublicRev5 ? Rev5Manifest() : beta ? BetaManifest() : Manifest()).ToDictionary(target => target.Token);
         var native = new NativeGameMethod(module);
         foreach (var target in targets.Values)
         {
@@ -274,7 +276,7 @@ internal static class NativeActorCarryAccess
     private static InvalidDataException Invalid(string message) => new InvalidDataException(message);
 
     private const string SelectedName = "<selectedBackpack>k__BackingField";
-    private const int SetupToken = 0x060038CF;
+    private const string SetupSignature = "System.Void EmporiumEntry::SetupAfterhourInv()";
     private static readonly string[] FieldNames = { SelectedName, "afterhourPocketSlotInvLeft", "afterhourPocketSlotInvRight", "afterhourPocketSlotInvBackpack" };
 
     // All 29 native accesses in six methods are verified. Setup's fourteen
@@ -287,6 +289,39 @@ internal static class NativeActorCarryAccess
         new Target(0x060038CA, "System.Void EmporiumEntry::TransferAfterhourToInv(System.Boolean)", new Site(1, 0x040023BF, false), new Site(15, 0x040023BF, false), new Site(31, 0x040023C0, false), new Site(45, 0x040023C0, false), new Site(61, 0x040023BE, false), new Site(75, 0x040023BE, false)),
         new Target(0x060038CB, "System.Void EmporiumEntry::TransferBackpackToInv()", new Site(22, 0x040023BF, false)),
         new Target(0x060038CC, "System.Collections.Generic.List`1<GameItem> EmporiumEntry::GetAllAfterhourOwnedItems()", new Site(76, 0x040023BF, false), new Site(89, 0x040023BF, false), new Site(158, 0x040023C0, false), new Site(171, 0x040023C0, false), new Site(243, 0x040023BE, false), new Site(256, 0x040023BE, false)),
-        new Target(SetupToken, "System.Void EmporiumEntry::SetupAfterhourInv()", new Site(49, 0x040023BE, true), new Site(55, 0x040023BE, false), new Site(97, 0x040023BE, false), new Site(138, 0x040023BF, true), new Site(144, 0x040023BF, false), new Site(181, 0x040023C0, true), new Site(187, 0x040023C0, false), new Site(229, 0x040023C0, false), new Site(272, 0x040023BE, false), new Site(283, 0x040023BF, false), new Site(301, 0x040023C0, false), new Site(362, 0x040023BE, false), new Site(397, 0x040023BF, false), new Site(432, 0x040023C0, false)),
+        new Target(0x060038CF, SetupSignature, new Site(49, 0x040023BE, true), new Site(55, 0x040023BE, false), new Site(97, 0x040023BE, false), new Site(138, 0x040023BF, true), new Site(144, 0x040023BF, false), new Site(181, 0x040023C0, true), new Site(187, 0x040023C0, false), new Site(229, 0x040023C0, false), new Site(272, 0x040023BE, false), new Site(283, 0x040023BF, false), new Site(301, 0x040023C0, false), new Site(362, 0x040023BE, false), new Site(397, 0x040023BF, false), new Site(432, 0x040023C0, false)),
+    };
+
+    // Audited against VERSION 101-Rev2 / Steam build 27211094; 6 methods / 29 field operands.
+    private static Target[] BetaManifest() => NativePlatform.IsBetaRev4 ? Rev4Manifest() : new[]
+    {
+        new Target(0x06003DE2, "GameItem EmporiumEntry::get_selectedBackpack()", new Site(1, 0x0400280C, false)),
+        new Target(0x06003DE3, "System.Void EmporiumEntry::set_selectedBackpack(GameItem)", new Site(2, 0x0400280C, true)),
+        new Target(0x06003E4B, "System.Void EmporiumEntry::TransferAfterhourToInv(System.Boolean)", new Site(1, 0x04002810, false), new Site(15, 0x04002810, false), new Site(31, 0x04002811, false), new Site(45, 0x04002811, false), new Site(61, 0x0400280F, false), new Site(75, 0x0400280F, false)),
+        new Target(0x06003E4C, "System.Void EmporiumEntry::TransferBackpackToInv()", new Site(22, 0x04002810, false)),
+        new Target(0x06003E4D, "System.Collections.Generic.List`1<GameItem> EmporiumEntry::GetAllAfterhourOwnedItems()", new Site(76, 0x04002810, false), new Site(89, 0x04002810, false), new Site(158, 0x04002811, false), new Site(171, 0x04002811, false), new Site(243, 0x0400280F, false), new Site(256, 0x0400280F, false)),
+        new Target(0x06003E50, SetupSignature, new Site(49, 0x0400280F, true), new Site(55, 0x0400280F, false), new Site(97, 0x0400280F, false), new Site(138, 0x04002810, true), new Site(144, 0x04002810, false), new Site(181, 0x04002811, true), new Site(187, 0x04002811, false), new Site(229, 0x04002811, false), new Site(272, 0x0400280F, false), new Site(283, 0x04002810, false), new Site(301, 0x04002811, false), new Site(362, 0x0400280F, false), new Site(397, 0x04002810, false), new Site(432, 0x04002811, false)),
+    };
+
+    // Steam public 27316719 (1.0.1.5). The whole-assembly scan includes generated methods.
+    private static Target[] Rev5Manifest() => new[]
+    {
+        new Target(0x06003DFF, "GameItem EmporiumEntry::get_selectedBackpack()", new Site(1, 0x04002823, false)),
+        new Target(0x06003E00, "System.Void EmporiumEntry::set_selectedBackpack(GameItem)", new Site(2, 0x04002823, true)),
+        new Target(0x06003E68, "System.Void EmporiumEntry::TransferAfterhourToInv(System.Boolean)", new Site(1, 0x04002827, false), new Site(15, 0x04002827, false), new Site(31, 0x04002828, false), new Site(45, 0x04002828, false), new Site(61, 0x04002826, false), new Site(75, 0x04002826, false)),
+        new Target(0x06003E69, "System.Void EmporiumEntry::TransferBackpackToInv()", new Site(22, 0x04002827, false)),
+        new Target(0x06003E6A, "System.Collections.Generic.List`1<GameItem> EmporiumEntry::GetAllAfterhourOwnedItems()", new Site(76, 0x04002827, false), new Site(89, 0x04002827, false), new Site(158, 0x04002828, false), new Site(171, 0x04002828, false), new Site(243, 0x04002826, false), new Site(256, 0x04002826, false)),
+        new Target(0x06003E6D, SetupSignature, new Site(49, 0x04002826, true), new Site(55, 0x04002826, false), new Site(97, 0x04002826, false), new Site(138, 0x04002827, true), new Site(144, 0x04002827, false), new Site(181, 0x04002828, true), new Site(187, 0x04002828, false), new Site(229, 0x04002828, false), new Site(272, 0x04002826, false), new Site(283, 0x04002827, false), new Site(301, 0x04002828, false), new Site(362, 0x04002826, false), new Site(397, 0x04002827, false), new Site(432, 0x04002828, false)),
+    };
+
+    // Audited against Steam build 27276218 (1.0.1.4).
+    private static Target[] Rev4Manifest() => new[]
+    {
+        new Target(0x06003E01, "GameItem EmporiumEntry::get_selectedBackpack()", new Site(1, 0x0400281D, false)),
+        new Target(0x06003E02, "System.Void EmporiumEntry::set_selectedBackpack(GameItem)", new Site(2, 0x0400281D, true)),
+        new Target(0x06003E6A, "System.Void EmporiumEntry::TransferAfterhourToInv(System.Boolean)", new Site(1, 0x04002821, false), new Site(15, 0x04002821, false), new Site(31, 0x04002822, false), new Site(45, 0x04002822, false), new Site(61, 0x04002820, false), new Site(75, 0x04002820, false)),
+        new Target(0x06003E6B, "System.Void EmporiumEntry::TransferBackpackToInv()", new Site(22, 0x04002821, false)),
+        new Target(0x06003E6C, "System.Collections.Generic.List`1<GameItem> EmporiumEntry::GetAllAfterhourOwnedItems()", new Site(76, 0x04002821, false), new Site(89, 0x04002821, false), new Site(158, 0x04002822, false), new Site(171, 0x04002822, false), new Site(243, 0x04002820, false), new Site(256, 0x04002820, false)),
+        new Target(0x06003E6F, SetupSignature, new Site(49, 0x04002820, true), new Site(55, 0x04002820, false), new Site(97, 0x04002820, false), new Site(138, 0x04002821, true), new Site(144, 0x04002821, false), new Site(181, 0x04002822, true), new Site(187, 0x04002822, false), new Site(229, 0x04002822, false), new Site(272, 0x04002820, false), new Site(283, 0x04002821, false), new Site(301, 0x04002822, false), new Site(362, 0x04002820, false), new Site(397, 0x04002821, false), new Site(432, 0x04002822, false)),
     };
 }

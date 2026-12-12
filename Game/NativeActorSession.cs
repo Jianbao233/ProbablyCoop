@@ -30,6 +30,7 @@ internal sealed class NativeActorSession : IDisposable
     internal bool NightActive { get; set; }
     internal bool TransitionActive { get; set; }
     internal bool InPersonalNight { get; set; }
+    internal int PartnerNightEatingBalance { get; set; } = NativeActorCheckpoint.DefaultNightEatingBalance;
     internal readonly HashSet<int> AttemptedNights = new HashSet<int>();
     private readonly int thread = Environment.CurrentManagedThreadId;
     private readonly Harmony harmony;
@@ -106,6 +107,7 @@ internal sealed class NativeActorSession : IDisposable
         if (!CoopRun.IsRegistered(store)) throw new InvalidOperationException("Actor restoration requires a registered cooperative run.");
         if (Current != null) throw new InvalidOperationException("Retire the previous native scene before restoring actors.");
         var result = new NativeActorSession(store, NativeActorRun.RestorePersonalCheckpoint(store, checkpoint.Personal), EmporiumEntry.Instance, false);
+        result.PartnerNightEatingBalance = checkpoint.PartnerNightEatingBalance;
         result.Hydrating = true;
         return result;
     }

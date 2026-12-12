@@ -15,6 +15,24 @@ internal static class NativePlatform
 
     internal static bool SupportsHosting => !IsAndroid || AndroidActorRoutingReady;
 
+    private static readonly System.Guid BetaActorMvid = new System.Guid("08d70b0d-4e1e-445b-925f-c588438dfaca");
+    private static readonly System.Guid Rev4ActorMvid = new System.Guid("e3f29508-4345-4959-8823-cc6a2e414030");
+    private static readonly System.Guid Rev5ActorMvid = new System.Guid("9b338c6b-82bc-46db-a458-3c72e76e2590");
+
+    internal static bool IsBetaRev4 => typeof(PlayerStore).Module.ModuleVersionId == Rev4ActorMvid;
+    internal static bool IsPublicRev5 => typeof(PlayerStore).Module.ModuleVersionId == Rev5ActorMvid;
+
+    internal static string Audited101AssemblySha256 => IsPublicRev5
+        ? "7736DA3FF7D3278D7EEA21E7205D1B19FEF173643C4F86CAD034C829B9997D6D"
+        : IsBetaRev4
+            ? "852E61F38879ACC4D642EB8AD348680D494F1E21152FDEDC9D66E24E049AD2DF"
+            : "A9C1024E12FD1D37B8BFF7308564A613D15B5074943BEB1FB9355AA67ED9B2D6";
+
+    internal static bool IsAudited101Runtime => MatchesAudited101Module(typeof(PlayerStore).Module);
+
+    internal static bool MatchesAudited101Module(System.Reflection.Module module) =>
+        module == typeof(PlayerStore).Module && (module.ModuleVersionId == BetaActorMvid || module.ModuleVersionId == Rev4ActorMvid || module.ModuleVersionId == Rev5ActorMvid);
+
     internal static bool SupportsAuthorityContract => !IsAndroid || IsAuditedAndroidRuntime;
 
     internal static bool IsAuditedAndroidRuntime
@@ -22,7 +40,7 @@ internal static class NativePlatform
         get
         {
 #if PROBABLY_COOP_ANDROID_HOST_PREVIEW
-            return IsAndroid && typeof(PlayerStore).Module.ModuleVersionId == AndroidRev13Mvid;
+            return typeof(PlayerStore).Module.ModuleVersionId == AndroidRev13Mvid && IsAndroid;
 #else
             return false;
 #endif

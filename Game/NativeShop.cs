@@ -440,7 +440,7 @@ internal sealed class NativeShop : IShopAuthority, IDisposable
             transferred.Add((item, pocket, shape));
         }
         SerpicoStoryline.OnLeaveDumpingGround(entry.afterhourInventory);
-        foreach (var item in entry.afterhourInventory.childItems) entry.afterhourInventory.Expel(item);
+        NativeActorTravelReturn.ClearGround(entry.afterhourInventory, countsDumpedWaste: false);
         guestOutside = false;
         return ShopResult.Applied;
     }
@@ -655,7 +655,8 @@ internal sealed class NativeShop : IShopAuthority, IDisposable
     private bool TryGetNightPlan(out ulong services, out int total, out int[] rows) =>
         CheckNightPlan(out services, out total, out rows) == NightBlocker.None;
 
-    private NightBlocker CheckNightPlan(out ulong services, out int total, out int[] rows, bool allowInputCancellation = false)
+    private NightBlocker CheckNightPlan(out ulong services, out int total, out int[] rows,
+        bool allowInputCancellation = false, bool refreshQuote = false)
     {
         services = 0;
         total = 0;
@@ -684,6 +685,11 @@ internal sealed class NativeShop : IShopAuthority, IDisposable
         if (!allowInputCancellation && actors?.CanCommit == false)
             return actors.Activities.BlockingChannel != null ? NightBlocker.Activity : NightBlocker.ActorState;
         if (store.storeService == null || store.storeService.Count > 64) return NightBlocker.Services;
+        if (refreshQuote)
+        {
+            if (store.storeService.Any(service => service == null)) return NightBlocker.Services;
+            RefreshNativeNightQuote();
+        }
         long cost = 0;
         var costs = new List<int>();
         for (int i = 0; i < store.storeService.Count; i++)
@@ -700,6 +706,14 @@ internal sealed class NativeShop : IShopAuthority, IDisposable
         total = (int)cost;
         rows = costs.ToArray();
         return NightBlocker.None;
+    }
+
+    private static void RefreshNativeNightQuote()
+    {
+        // Forced settlement skips the tablet, which normally prices these
+        // services and records how much energy the reactor will supply.
+        StoreService.GetDebrisRemovalService()?.UpdateCost();
+        StoreService.GetCurrentConverterService()?.UpdateCost();
     }
 
     private ShopResult StartDay() => StartDay(out _);
@@ -722,29 +736,23 @@ internal sealed class NativeShop : IShopAuthority, IDisposable
         blocker = NightBlocker.None;
         LastNightBlocker = NightBlocker.None;
         if (BlocksWorldCommands) { blocker = NightBlocker.Busy; return ShopResult.Busy; }
-        blocker = CheckNightPlan(out _, out _, out _, allowInputCancellation: forced);
-        if (blocker != NightBlocker.None) return ShopResult.Unavailable;
-        try { previousSave = HashSlot(); }
-        catch (IOException error)
-        {
-            Debug.LogWarning($"[probably_coop] night could not read the previous slot: {error.Message}");
-            blocker = NightBlocker.MissingSave;
-            return ShopResult.Unavailable;
-        }
-        catch (UnauthorizedAccessException error)
-        {
-            Debug.LogWarning($"[probably_coop] night could not read the previous slot: {error.Message}");
-            blocker = NightBlocker.MissingSave;
-            return ShopResult.Unavailable;
-        }
-        if (previousSave == null)
-        {
-            blocker = NightBlocker.MissingSave;
-            return ShopResult.Unavailable;
-        }
         DaySettlement attempt = null;
         try
         {
+            blocker = CheckNightPlan(out _, out _, out _, allowInputCancellation: forced, refreshQuote: forced);
+            if (blocker != NightBlocker.None) return ShopResult.Unavailable;
+            try { previousSave = HashSlot(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                Debug.LogWarning($"[probably_coop] night could not read the previous slot: {error.Message}");
+                blocker = NightBlocker.MissingSave;
+                return ShopResult.Unavailable;
+            }
+            if (previousSave == null)
+            {
+                blocker = NightBlocker.MissingSave;
+                return ShopResult.Unavailable;
+            }
             if (forced)
             {
                 NativeInventoryPilot.ActiveCampaign?.CancelDepartureForNight();
@@ -756,7 +764,7 @@ internal sealed class NativeShop : IShopAuthority, IDisposable
                 NativeWorld.Host?.ReleasePartnerHandForNight();
                 ClearHold();
             }
-            blocker = CheckNightPlan(out _, out _, out _);
+            blocker = CheckNightPlan(out _, out _, out _, refreshQuote: forced);
             if (blocker != NightBlocker.None) return ShopResult.Unavailable;
             attempt = new DaySettlement(store, runId, slot, NativeActorSession.Current,
                 StoreStation.Instance.dayCounter, Time.realtimeSinceStartupAsDouble + 20);

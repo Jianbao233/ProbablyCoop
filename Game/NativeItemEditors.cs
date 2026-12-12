@@ -134,7 +134,16 @@ internal sealed partial class NativeWorld
             AppraisalServiceHelper.OnEstimate(target,value);
         }
         else return (ushort)ShopResult.Unavailable;
+        InvalidateEditedItem(target);
         nextCapture=0; return (ushort)ShopResult.Applied;
+    }
+
+    internal void InvalidateEditedItem(GameItem target)
+    {
+        if (target is not GameItemElement item) return;
+        prefetched.Remove(item);
+        denseReads.Remove(item);
+        NoticeCaptureChange(item);
     }
 }
 
@@ -153,10 +162,14 @@ internal static class ReplicaRenameItem
     }
     private static bool Prefix()
     { if(!NativeGuest.Active || Target==null) return true; StoreUIManager.Instance.StopTyping(); Send(LabelerBlueUIManager.Instance.inputField.text); return false; }
+    private static void Postfix() => NativeWorld.Host?.InvalidateEditedItem(Target);
 }
 [HarmonyPatch(typeof(LabelerBlueUIManager),nameof(LabelerBlueUIManager.OnClearButtonClick))]
 internal static class ReplicaClearItemName
-{ private static bool Prefix() { if(!NativeGuest.Active || ReplicaRenameItem.Target==null) return true; if(ReplicaRenameItem.Send("")) LabelerBlueUIManager.Instance.inputField.SetTextWithoutNotify(""); return false; } }
+{
+    private static bool Prefix() { if(!NativeGuest.Active || ReplicaRenameItem.Target==null) return true; if(ReplicaRenameItem.Send("")) LabelerBlueUIManager.Instance.inputField.SetTextWithoutNotify(""); return false; }
+    private static void Postfix() => NativeWorld.Host?.InvalidateEditedItem(ReplicaRenameItem.Target);
+}
 [HarmonyPatch(typeof(LabelerElement),nameof(LabelerElement.InitElement))]
 internal static class ReplicaLabelInit
 {

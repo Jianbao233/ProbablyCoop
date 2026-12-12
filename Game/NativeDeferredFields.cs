@@ -358,7 +358,7 @@ internal sealed class NativeDeferredFields
         values+=fields.Length;
         return target;
     }
-    internal JObject CaptureBusinessFields(object source,FieldInfo[] fields)
+    internal JObject CaptureBusinessFields(object source,FieldInfo[] fields,Func<FieldInfo,object,object> readField=null)
     {
         RequireCaptureThread();
         if(sealedCapture || source==null || fields==null || fields.Length>RemainingValues)
@@ -368,7 +368,7 @@ internal sealed class NativeDeferredFields
         int count=fields.Length;
         for(int i=0;i<fields.Length;i++)
         {
-            var value=fields[i].GetValue(source);
+            var value=readField==null ? fields[i].GetValue(source) : readField(fields[i],source);
             int elements=value is System.Collections.ICollection list ? list.Count : 0;
             if(elements>RemainingValues-count) throw new InvalidOperationException("Deferred business value budget exceeded");
             count+=elements;

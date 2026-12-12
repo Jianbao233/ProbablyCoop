@@ -67,7 +67,7 @@ internal sealed class NativeInventoryGrid : ISyncWorld, ISyncWholeItemMove
     private void ObserveSavedIdentities(PlayerStore store)
     {
         var shop = EmporiumEntry.Instance;
-        var all = shop.GetAllItems().Concat(carry.GetAllCarriedItems())
+        var all = NativeActorPersistence.SharedSaveItems(shop).Concat(carry.GetAllCarriedItems())
             .Concat(GraphUtils.FindAllChildrenType<GameItem>(shop.soldElement))
             .Concat(GraphUtils.FindAllChildrenType<GameItem>(shop.hirelingInv))
             .Concat(GraphUtils.FindAllChildrenType<GameItem>(shop.cassettePlayerElement));

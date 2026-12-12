@@ -16,6 +16,7 @@ internal sealed partial class NativeBackgroundQa
     private int emptyHeaterMode;
     private bool staleHeaterSubmitted;
     private object[] machineStableParts;
+    private const string ProgressRole="qaNativeProgress";
     private void SeedMachine()
     {
         qaMachine=DirectoryMaster.Item("heating_plate");
@@ -28,6 +29,8 @@ internal sealed partial class NativeBackgroundQa
             Require(slot?.IsValid()==true && slot.TryAcceptOnce()==item.unitCount,"machine QA fixture does not fit stock: "+item.identifier);
         }
         Require(WaterHelper.GetTotalVolume(qaWater)>0,"water fixture empty");
+        ((MachineryPanelRow)qaMachine.contentWindow.childElement).Add(
+            new MachineryPanel("QA production progress",new MachineryProgressBar(0.25f,83).SetColor(Color.cyan),ProgressRole));
         SeedDynamicChoices();
         waterStart=qaWater.GetTagReadonly("CONTAINER_TEMP_TAG").GetDouble();
         Record("PASS machine-fixture","native heating_plate and large_bottled_water; no save");
@@ -35,6 +38,8 @@ internal sealed partial class NativeBackgroundQa
     private GameItem MachineReplica() => NativeWorld.Guest.Objects.Values.OfType<GameItem>().Single(i=>i.identifier=="heating_plate");
     private static GameSlotInventory Container(GameItem machine) => (GameSlotInventory)((MachineryIntake)((MachineryPanelRow)machine.contentWindow.childElement).Panels.Single(p=>p.role=="container").content).content;
     private static MachineryRadioList Modes(GameItem machine) => (MachineryRadioList)((MachineryPanelRow)machine.contentWindow.childElement).Panels.Single(p=>p.role=="control").content;
+    private static MachineryProgressBar ProductionProgress(GameItem machine) =>
+        ((MachineryPanelRow)machine.contentWindow.childElement).Panels.Single(p=>p.role==ProgressRole).content as MachineryProgressBar;
     private bool PrepareMachine(ReplicaLink link,double now)
     {
         if(machineStage==6) return true;
@@ -45,6 +50,9 @@ internal sealed partial class NativeBackgroundQa
         {
             ItemMouseDoubleClickHandler.current.OpenContentAction(machine,new Vector2(200,250));
             Require(machine.contentWindow.IsVisible(),"guest original machine window did not open");
+            var progress=ProductionProgress(machine);
+            Require(progress!=null && progress.value==0.25f && progress.widthPixels==83,
+                "guest original production progress missing or initially incorrect");
             machineStage++; machineNext=now+1; return false;
         }
         if(machineStage==1)
@@ -111,6 +119,7 @@ internal sealed partial class NativeBackgroundQa
         Require(!qaMachine.contentWindow.IsVisible(),"guest machine UI unexpectedly opened host UI");
         if(qaWater.GetTagReadonly("CONTAINER_TEMP_TAG").GetDouble()<=waterStart) return;
         hostMachineChecked=true;
+        ProductionProgress(qaMachine).SetValue(0.75f).SetWidth(97).SetFillWidth(false).SetColor(Color.yellow);
         Record("PASS host-independent-machine","native machine heating while host window closed");
     }
     private void VerifyMachineProgress()
@@ -127,6 +136,11 @@ internal sealed partial class NativeBackgroundQa
         Require(machineStableParts!=null && currentParts.Length==machineStableParts.Length &&
             currentParts.Zip(machineStableParts,ReferenceEquals).All(same=>same),
             "nested production readout rebuilt machine shape/types/features/window or native layout/render identities: "+changedParts);
+        var progress=ProductionProgress(machine);
+        Require(progress!=null && progress.value==0.75f && progress.widthPixels==97 && !progress.fillWidth &&
+            progress.handler.GetComponentsInChildren<UnityEngine.UI.Image>(true).Any(image=>image.color==Color.yellow),
+            "guest original production progress did not update value, requested geometry and tint");
+        Record("PASS native-machine-progress","original progress bar and render identity preserved through live value, width and color changes");
         Record("PASS selective-machine-projection","nested water heating and trade preserve machine data plus original row/panel/text/intake/control/render identities");
         var text=(MachineryText)((MachineryPanelRow)machine.contentWindow.childElement).Panels.Single(p=>p.role=="temp").content;
         Require(text.GetText()!=LocHelper.GetLocalizedMechanic("mech_heating_plate_temp_na"),"remote-only viewer has unavailable temperature");

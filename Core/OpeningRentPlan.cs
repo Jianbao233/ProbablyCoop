@@ -17,7 +17,7 @@ internal sealed class OpeningRentPlan
     {
         ["apprentice"] = 50, ["water_merchant"] = 200, ["chemist"] = 300,
         ["fence"] = 150, ["hydroponic_farmer"] = 150, ["gunsmith"] = 450,
-        ["rancher"] = 0, ["aquafarmer"] = 450, ["rock_bottom"] = 0
+        ["rancher"] = 0, ["aquafarmer"] = 450, ["rock_bottom"] = 0, ["junker"] = 200
     };
 
     internal static bool TryFee(string scenario, out int fee)

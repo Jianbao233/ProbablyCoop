@@ -1,6 +1,7 @@
 using HarmonyLib;
 using Newtonsoft.Json.Linq;
 using ProbablyCoop.Core;
+using System.Collections.Generic;
 
 namespace ProbablyCoop;
 
@@ -14,6 +15,11 @@ internal sealed partial class NativeWorld
     private bool endingApplying;
     private JObject pendingEndingContinue;
     internal bool EndingActive => endingActive;
+    internal static float EndingSummarySeconds(PlayerStore store)
+    {
+        var world=NativeGuest.Active ? Guest : Host;
+        return world?.EndingActive==true ? world.runClock.Seconds : store.GetCurrentRunPlayTime();
+    }
     internal static void PrepareEndingUi()
     {
         // The original letterboxed paper layer sits above the ending layer.
@@ -35,6 +41,9 @@ internal sealed partial class NativeWorld
         EndSharedPhone(); pendingWildClose=null; wildAwaitingClose=false;
         RevokePartnerHand();
         proposedTrip=""; tripReady=0; TickTripUi();
+        // The existing auxiliary snapshot carries the same elapsed time as
+        // this ending. Opening the summary later must use that instant.
+        runClock.Anchor(PlayerStore.Instance.GetCurrentRunPlayTime(),UnityEngine.Time.realtimeSinceStartupAsDouble);
         endingActive=true;
         endingState=new JObject { ["serial"]=++endingSerial,["active"]=true,
             ["id"]=(string)AccessTools.Field(typeof(GameOverUIManager),"endingId").GetValue(GameOverUIManager.Instance),
@@ -98,6 +107,14 @@ internal sealed partial class NativeWorld
         endingActive=false; endingState["active"]=false; nextCapture=0;
     }
     internal bool CanContinueEnding => !endingActive || (bool?)endingState?["continue"]==true;
+}
+
+[HarmonyPatch(typeof(RunSummaryUI),"PlayTimeText")]
+internal static class NativeEndingSummaryClock
+{
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> source) =>
+        NativeActorPersistence.ReplaceOne(source,AccessTools.Method(typeof(PlayerStore),nameof(PlayerStore.GetCurrentRunPlayTime)),
+            AccessTools.Method(typeof(NativeWorld),nameof(NativeWorld.EndingSummarySeconds)),"native ending summary clock");
 }
 
 [HarmonyPatch(typeof(GameOverUIManager),nameof(GameOverUIManager.DisplayUI))]

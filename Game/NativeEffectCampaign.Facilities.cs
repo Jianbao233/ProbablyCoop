@@ -111,8 +111,8 @@ internal sealed partial class NativeEffectCampaign
                 return true;
             case ActivityAction.BuyUpgrade:
                 if (map.IsOutside || !store.networkUpgrade.TryGetValue(intent.Text, out var upgrade) ||
-                    !upgrade.IsReady() || upgrade.IsUnlocked() || NetworkUpgrade.IsHiddenForRun(upgrade.id) ||
-                    NetworkUpgrade.IsLockedInDemo(upgrade.id) || upgrade.GetCost() != intent.Value ||
+                    !upgrade.IsReady() || upgrade.IsUnlocked() || upgrade.hidden || NetworkUpgrade.IsHiddenForRun(upgrade.id) ||
+                    upgrade.GetCost() != intent.Value ||
                     intent.Value > (long)store.playerCash + store.wildFavor)
                     return false;
                 var previous = WildSelection.GetValue(null);

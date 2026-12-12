@@ -10,7 +10,7 @@ AssemblyLoadContext.Default.Resolving += (_, name) =>
     var path = Path.Combine(managed, name.Name + ".dll");
     return File.Exists(path) ? AssemblyLoadContext.Default.LoadFromAssemblyPath(path) : null;
 };
-if (args.Length != 0) return Rev13EntryPoints.Run(args);
+if (args.Length != 0) return Beta101EntryPoints.IsTargetBuild ? Beta101EntryPoints.Run(args) : Rev13EntryPoints.Run(args);
 ActorStateTests.Run();
 ActorRunProbe.Run();
 ActorProjectionProbe.Run();

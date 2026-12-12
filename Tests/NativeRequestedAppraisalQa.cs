@@ -12,11 +12,14 @@ internal sealed partial class NativeBackgroundQa
     private const string GuildFixtureOffer = "QA_GUILD_OFFER";
     private readonly bool requestedAppraisalQa =
         Environment.GetCommandLineArgs().Contains("--probably-coop-qa-appraisal-regression");
-    private int guildGuestStep, guildCash, guildExpectedCash, guildPromotionCash;
+    private readonly bool guildPersistQa = Environment.GetCommandLineArgs().Contains("--probably-coop-qa-appraisal-persist");
+    private readonly bool guildRestoreQa = Environment.GetCommandLineArgs().Contains("--probably-coop-qa-appraisal-restored");
+    private const string GuildPromotionAck = "qa-guild-promotion.txt";
+    private int guildGuestStep, guildCash, guildExpectedCash, guildPromotionCash, guildTestDay;
     private bool guildForecastChecked;
     private double guildNext, guildHostFinish;
     private double guildInitialProgress;
-    private GameItem guildGuestOffer;
+    private GameItem guildGuestOffer, guildTool;
     private GameItemElement guildOffer;
 
     private void TickRequestedAppraisalHost(RoomSelector room,double now)
@@ -25,11 +28,27 @@ internal sealed partial class NativeBackgroundQa
         var session = NativeActorSession.Current;
         var manager = shop.storeClientManager;
         var id = shop.currentClientInstance?.GetClientBlueprint().identifier;
+        if (guildRestoreQa)
+        {
+            if (stage != 0 || session is not { Hydrating: false }) return;
+            int day = StoreStation.Instance.dayCounter;
+            Require(CoopRun.VerifyCheckpoint(shop, day) && shop.appraiserLevel == AppraisalRankHelper.RANK_MASTER &&
+                session.Run.Partner.appraiserLevel == AppraisalRankHelper.RANK_JUNIOR && HasOnlyGuildMasterCertificate(),
+                "restored host lost the shared master level, original certificate or personal partner level");
+            AppraisalRankHelper.HandlePromotionClient(manager);
+            Require(manager.clientStack.All(c => c.identifier != GuildPromotion), "loading the master checkpoint queued another promotion");
+            Record("PASS host restored appraisal rank", $"day={day} cash={shop.playerCash} shared=master partner=junior");
+            ModHelper.WriteModDataFileText("probably_coop", "qa-room.txt", room.Code);
+            stage = 1;
+            return;
+        }
         if (stage == 0)
         {
             NotebookUIManager.Instance.CloseUI();
             SeedAppraisalQa();
-            SeedFrontendItem("magnifier",GuildFixtureTool);
+            guildTool = SeedFrontendItem("magnifier",GuildFixtureTool);
+            guildTestDay = StoreStation.Instance.dayCounter;
+            ModHelper.WriteModDataFileText("probably_coop", "qa-room.txt", room.Code);
             stage = 1;
         }
         CheckHostAppraisalQa();
@@ -120,7 +139,43 @@ internal sealed partial class NativeBackgroundQa
                 "three queue cycles rejected saved promotions and postponed association visits");
             stage = 7;
         }
-        if (guildForecastChecked && now >= guildHostFinish) Finish("PASS requested-appraisal host");
+        if (!guildForecastChecked) return;
+        if (!guildPersistQa)
+        {
+            if (now >= guildHostFinish) Finish("PASS requested-appraisal host");
+            return;
+        }
+        if (stage == 7)
+        {
+            if (ModHelper.ReadModDataFileText("probably_coop", GuildPromotionAck) != room.Code || shop.lockShutterButtonFlag != 0) return;
+            Require(shop.CanEndDay(), "the completed association visit still blocks closing");
+            appraisalQaControl.Destroy();
+            guildTool.Destroy();
+            StoreShutterButton.Instance.OnClick();
+            stage = 8;
+        }
+        if (stage == 8 && room.Session?.Shop.View.Phase == ShopDay.Ready)
+        {
+            Require(shop.storeState == PlayerStore.StoreState.CLOSED, "the original shutter did not close after promotion");
+            ClickSettlementBedroll();
+            stage = 9;
+        }
+        if (stage == 9 && room.Session?.Shop.View.Phase == ShopDay.Saved)
+        {
+            CheckActorNightQa(guildTestDay);
+            Require(CoopRun.VerifyCheckpoint(shop, guildTestDay + 1) && shop.appraiserLevel == AppraisalRankHelper.RANK_MASTER &&
+                HasOnlyGuildMasterCertificate(), "the next day's checkpoint lost the master rank or certificate");
+            Record("PASS host saved appraisal rank", $"day={guildTestDay + 1} cash={shop.playerCash} writes=1");
+            // Keep both verified scenes available for the runner to collect before restarting.
+            stage = 10;
+        }
+    }
+
+    private static bool HasOnlyGuildMasterCertificate()
+    {
+        var certificates = EmporiumEntry.Instance.GetAllItems().Where(item => GeneralHelper.IsItemOwned(item) &&
+            AppraisalRankHelper.GetCertificateRank(item) >= 0).ToArray();
+        return certificates.Length == 1 && certificates[0].identifier == "cert4";
     }
 
     private bool TickRequestedAppraisalGuest(ReplicaLink link,double now)
@@ -131,6 +186,16 @@ internal sealed partial class NativeBackgroundQa
         var dialogue = DialogUIManager.Instance;
         var id = shop.currentClientInstance?.GetClientBlueprint().identifier;
         var counter = EmporiumEntry.Instance;
+        if (guildRestoreQa)
+        {
+            if (guildGuestStep != 0 || world.HasPendingWork || world.RemoteHostActor == null) return false;
+            Require(world.RemoteHostActor.appraiserLevel == AppraisalRankHelper.RANK_MASTER &&
+                AppraisalRankHelper.GetRank() == AppraisalRankHelper.RANK_JUNIOR && HasOnlyGuildMasterCertificate() &&
+                shop.saveSlotId < 0 && world.AuditProjection(out _), "restored guest lost the master certificate or personal junior level");
+            Record("PASS guest restored appraisal rank", $"day={StoreStation.Instance.dayCounter} cash={shop.playerCash} shared=master partner=junior");
+            guildGuestStep++;
+            return false;
+        }
         if (guildGuestStep == 0)
         {
             NotebookUIManager.Instance.CloseUI();
@@ -219,7 +284,22 @@ internal sealed partial class NativeBackgroundQa
             Require(counter.GetAllItems().Count(i => i.identifier == "cert4" && GeneralHelper.IsItemOwned(i)) == 1 &&
                 AppraisalRankHelper.GetRank() == AppraisalRankHelper.RANK_JUNIOR,"master certificate/rank or guest personal state diverged");
             Record("PASS bug-30-guest","accepted the original choice from a junior partner; received the store's master certificate");
+            if (guildPersistQa)
+            {
+                guildTestDay = StoreStation.Instance.dayCounter;
+                guildGuestStep++;
+                return false;
+            }
             return true;
+        }
+        if (guildGuestStep == 8 && world.MorningReportDay == guildTestDay + 1 && !world.HasPendingWork)
+        {
+            Require(world.RemoteHostActor?.appraiserLevel == AppraisalRankHelper.RANK_MASTER &&
+                AppraisalRankHelper.GetRank() == AppraisalRankHelper.RANK_JUNIOR && HasOnlyGuildMasterCertificate() && shop.saveSlotId < 0,
+                "next day guest lost the shared master qualification or personal junior level");
+            Record("PASS guest saved appraisal rank", $"day={guildTestDay + 1} cash={shop.playerCash}");
+            guildGuestStep++;
+            return false;
         }
         return false;
     }

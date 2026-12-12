@@ -16,8 +16,9 @@ internal sealed class RunClockSync
         // A correction rides the next shop change or checkpoint. The clock
         // alone must never turn an otherwise identical inventory into a packet.
         if(Serial!=0 && (!accompanyingChange || now>=sampleAt && Math.Abs(At(now)-seconds)<Correction)) return;
-        Receive(checked(Serial+1),seconds,now);
+        Anchor(seconds,now);
     }
+    internal void Anchor(float seconds,double now) => Receive(checked(Serial+1),seconds,now);
     internal void Receive(ulong serial,float seconds,double now)
     {
         if(serial==0 || float.IsInfinity(seconds) || float.IsNaN(seconds) || double.IsInfinity(now) || double.IsNaN(now))

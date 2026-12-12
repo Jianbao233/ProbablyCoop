@@ -236,10 +236,15 @@ internal sealed partial class NativeWorld
 internal static class NativeCaptureMutationHooks
 {
     private static readonly Lazy<MethodBase[]> Targets = new(ResolveWindowsTargets);
-    internal static bool Ready => NativeInventoryCaptureContract.MatchesWindowsBuild && Targets.Value.Length != 0;
+    private static readonly Lazy<bool> BetaHooksActive = new(VerifyBetaHooks);
+    private static GridShapeBuilder betaProbe;
+    private static bool positionObserved, fillObserved;
+
+    private static bool CanInstall => NativeInventoryCaptureContract.MatchesWindowsBuild && Targets.Value.Length != 0;
+    internal static bool Ready => CanInstall && (!NativePlatform.IsAudited101Runtime || BetaHooksActive.Value);
 
     [HarmonyPrepare]
-    private static bool Prepare() => !NativePlatform.IsAndroid && Ready;
+    private static bool Prepare() => !NativePlatform.IsAndroid && CanInstall;
 
     private static IEnumerable<MethodBase> TargetMethods() => Targets.Value;
 
@@ -252,11 +257,48 @@ internal static class NativeCaptureMutationHooks
             return Array.Empty<MethodBase>();
         }
     }
+
+    // Only called when the native Mod loader has finished applying patches.
+    // Matching metadata is necessary, but the first 101 capture must also
+    // confirm an original mutator actually goes through our wrapper.
+    private static bool VerifyBetaHooks()
+    {
+        try
+        {
+            var postfix = AccessTools.Method(typeof(NativeCaptureMutationHooks), nameof(Postfix));
+            if (Targets.Value.Length != NativeInventoryCaptureContract.Count ||
+                !Targets.Value.All(method => Harmony.GetPatchInfo(method)?.Postfixes.Any(
+                    patch => patch.PatchMethod == postfix) == true))
+                throw new InvalidOperationException("101 inventory mutation patches were not fully registered.");
+
+            positionObserved = fillObserved = false;
+            betaProbe = new GridShapeBuilder(2, 2);
+            betaProbe.SetPosition(4, 7);
+            betaProbe.SetDataFill(3, 2, 1);
+            if (!positionObserved || !fillObserved || betaProbe.minX != 4 || betaProbe.minY != 7 ||
+                betaProbe.width != 3 || betaProbe.height != 2)
+                throw new InvalidOperationException("101 inventory mutation patches failed the shape probe.");
+            return true;
+        }
+        catch (Exception error)
+        {
+            Debug.LogWarning("[probably_coop] 101 inventory hooks unavailable; using full capture: " + error.Message);
+            return false;
+        }
+        finally { betaProbe = null; }
+    }
+
     internal static void Postfix(object __instance,MethodBase __originalMethod)
     {
         // Validate is also called for visual redraws. Still invalidate the
         // captured record, without scheduling an entire inventory on a redraw.
         string name=__originalMethod.Name;
+        if(betaProbe!=null && ReferenceEquals(betaProbe,__instance))
+        {
+            if(name=="SetPosition") positionObserved=true;
+            if(name=="SetDataFill") fillObserved=true;
+            return;
+        }
         NativeWorld.Host?.NoticeCaptureChange(__instance,name is not ("Validate" or "ValidateShapeState" or "SyncModifiedState"));
     }
 }

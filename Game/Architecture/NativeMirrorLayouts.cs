@@ -39,6 +39,9 @@ internal static partial class NativeMirrorProbe
         internal static readonly System.Reflection.FieldInfo PushIsDown=AccessTools.Field(typeof(PushButtonElement),"isDown");
         internal static readonly System.Reflection.FieldInfo LabelIcon=AccessTools.Field(typeof(MachineryLabel),"icon");
         internal static readonly System.Reflection.FieldInfo LabelWidth=AccessTools.Field(typeof(MachineryLabel),"fixedWidth");
+        internal static readonly System.Reflection.FieldInfo ProgressWidth=AccessTools.Field(typeof(MachineryProgressBar),"forceWidth");
+        internal static readonly System.Reflection.FieldInfo ProgressRequestedWidth=AccessTools.Field(typeof(MachineryProgressBar),"requestedWidth");
+        internal static readonly System.Reflection.FieldInfo ProgressFill=AccessTools.Field(typeof(MachineryProgressBar),"fill");
         internal static readonly System.Reflection.FieldInfo TabsRequestedWidth=AccessTools.Field(typeof(MachineryTabs),"requestedWidth");
         internal static readonly System.Reflection.FieldInfo TabsRequestedHeight=AccessTools.Field(typeof(MachineryTabs),"requestedHeight");
         internal static readonly System.Reflection.FieldInfo SliderWidth=AccessTools.Field(typeof(MachinerySlider),"forceWidth");
@@ -184,6 +187,15 @@ internal static partial class NativeMirrorProbe
                 return new JObject { ["kind"] = "label", ["text"] = label.GetText(),
                     ["icon"] = SpriteKey((Sprite)ControlFields.LabelIcon.GetValue(label)),
                     ["width"] = (int)ControlFields.LabelWidth.GetValue(label) };
+            case MachineryProgressBar progress:
+                var fill = (TreeNodeRender)ControlFields.ProgressFill.GetValue(progress);
+                // Older readers can display the same progress as a passive label.
+                return new JObject { ["kind"] = "label", ["text"] = $"{Mathf.RoundToInt(progress.value * 100)}%",
+                    ["icon"] = null, ["width"] = progress.widthPixels,
+                    ["progress"] = new JObject { ["value"] = progress.value, ["fillWidth"] = progress.fillWidth,
+                        ["w"] = (int)ControlFields.ProgressWidth.GetValue(progress),
+                        ["requestedW"] = (int)ControlFields.ProgressRequestedWidth.GetValue(progress),
+                        ["color"] = ColorData(fill.image.color) } };
             case MachineryTabs tabs:
                 return new JObject { ["kind"] = "tabs", ["selected"] = tabs.selected,
                     ["renameBay"] = NativeStorageTabs.TryNativeOwner(tabs,out var renameBay) ? Context?.Id(renameBay) ?? 0 : 0,
@@ -341,6 +353,18 @@ internal static partial class NativeMirrorProbe
                 }
                 if ((bool)data["locked"]) push.Lock(); else push.Unlock();
                 return push;
+            case "label" when data["progress"] is JObject progressData:
+                float value = (float)progressData["value"];
+                int progressWidth = (int)progressData["w"], requestedWidth = (int)progressData["requestedW"];
+                if (!(value >= 0 && value <= 1) || progressWidth is < -1 or > 4096 || requestedWidth is < 0 or > 4096)
+                    throw new InvalidOperationException("Invalid native progress bar dimensions or value");
+                var progress = FindExisting(data) as MachineryProgressBar ?? new MachineryProgressBar(value, progressWidth);
+                progress.SetFillWidth((bool)progressData["fillWidth"]);
+                if ((int)ControlFields.ProgressWidth.GetValue(progress) != progressWidth) progress.SetWidth(progressWidth);
+                if (progress.value != value) progress.SetValue(value);
+                if (ReadColor(progressData["color"] as JArray) is Color tint) progress.SetColor(tint);
+                progress.ResizePixels(requestedWidth, progress.heightPixels);
+                return progress;
             case "label":
                 var label = FindExisting(data) as MachineryLabel ?? new MachineryLabel();
                 var labelIcon=(Sprite)ControlFields.LabelIcon.GetValue(label);

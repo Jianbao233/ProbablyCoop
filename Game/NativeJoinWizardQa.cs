@@ -2,6 +2,7 @@
 using System;
 using System.Linq;
 using ProbablyCoop.Core;
+using Steamworks;
 using UnityEngine;
 
 namespace ProbablyCoop;
@@ -56,6 +57,13 @@ internal sealed partial class CoopPanel
                     Debug.Log("[probably_coop QA] PASS join-review blocked extension prevented force entry");
                     return;
                 }
+                if (NativeJoinWizardQa.WorkshopReturn && !NativeJoinWizardQa.WorkshopRestarted)
+                {
+                    QaCheckWorkshopReadback();
+                    QaOpenNativeModsForRestart();
+                    joinReviewQaStep = 3;
+                    return;
+                }
                 reviewWindow.Get("mod_review_recheck").button.onClick.Invoke();
                 joinReviewQaStep++;
                 joinReviewQaFrame = Time.frameCount;
@@ -78,6 +86,46 @@ internal sealed partial class CoopPanel
         }
     }
 
+    private static void QaCheckWorkshopReadback()
+    {
+        QaJoinRequire(ModWorkshop.IsAvailable, "Workshop readback requires the running Steam client");
+        const EItemState installed = EItemState.k_EItemStateSubscribed | EItemState.k_EItemStateInstalled;
+        const EItemState busy = EItemState.k_EItemStateNeedsUpdate | EItemState.k_EItemStateDownloadPending | EItemState.k_EItemStateDownloading;
+        var entry = NativeRoomModManifest.Local().Values.FirstOrDefault(mod =>
+            mod.Workshop != 0 && ((EItemState)SteamUGC.GetItemState(new PublishedFileId_t(mod.Workshop)) & (installed | busy)) == installed);
+        QaJoinRequire(entry != null &&
+            WorkshopInstallStatus(new RoomModManifest.Row(entry, null, RoomModManifest.Difference.Missing)) == Loc("join_mod_restart"),
+            "the native Steam state for an installed entry did not reach the restart indicator");
+        Debug.Log("[probably_coop QA] PASS Workshop read-only state and restart indicator");
+    }
+
+    private void QaOpenNativeModsForRestart()
+    {
+        string oldClipboard = GUIUtility.systemCopyBuffer;
+        string roomCode = room.Code;
+        try
+        {
+            reviewWindow.Get("mod_review_open_mods").button.onClick.Invoke();
+            QaJoinRequire(ModUIManager.Instance.panel.activeInHierarchy && !room.IsGuest &&
+                GetSavedModJoin()?.Code == roomCode, "original Mods page did not retain the reviewed room");
+            NativeOffscreenCapture.Capture("qa-workshop-native-mods");
+            NativeJoinWizardQa.WorkshopRestartReady = true;
+        }
+        finally { GUIUtility.systemCopyBuffer = oldClipboard; }
+    }
+
+    internal void QaResumeWorkshopRoom()
+    {
+        Open();
+        var resume = GetSavedModJoin();
+        QaJoinRequire(resume != null && resumeModJoin.root.activeInHierarchy,
+            "fresh process did not offer the persisted room");
+        resumeModJoin.button.onClick.Invoke();
+        QaJoinRequire(room.IsGuest && room.Code == resume.Code, "the native resume action used a different room");
+    }
+
+    internal bool QaHasSavedWorkshopRoom => GetSavedModJoin() != null;
+
     internal void VerifyJoinFailureQa()
     {
         OpenConnectionDetails();
@@ -86,6 +134,18 @@ internal sealed partial class CoopPanel
         QaJoinRequire(ConnectionText("", "").Contains("id=qa_missing_expansion host=1.4"),
             "failed apply lost the reviewed Mod differences after returning to the menu");
         NativeOffscreenCapture.Capture("join-review-recovered");
+    }
+
+    internal void QaRetryFailedJoin(string roomCode)
+    {
+        diagnosticsWindow?.Close();
+        joinReviewQaStep = joinReviewQaFrame = 0;
+        Open();
+        code.SetString(roomCode);
+        RefreshAvailability();
+        QaJoinRequire(join.button.interactable, "original Join button was unavailable after a projection failure");
+        join.button.onClick.Invoke();
+        QaJoinRequire(room.IsGuest || room.Busy, "the original Join button did not retry the room");
     }
 
     internal string QaOpenNativeModificationsFromOpening()
@@ -147,9 +207,19 @@ internal sealed partial class CoopPanel
 internal static class NativeJoinWizardQa
 {
     private static readonly string[] Arguments = Environment.GetCommandLineArgs();
+    private static bool projectedFault;
     internal static bool Enabled => Array.IndexOf(Arguments, "--probably-coop-qa-join-review") >= 0;
     internal static bool Blocked => Array.IndexOf(Arguments, "--probably-coop-qa-join-blocked") >= 0;
     internal static bool LateFailure => Array.IndexOf(Arguments, "--probably-coop-qa-join-failure") >= 0;
+    internal static bool InjectProjectionFault()
+    {
+        if (!LateFailure || projectedFault) return false;
+        projectedFault = true;
+        return true;
+    }
+    internal static bool WorkshopReturn => Array.IndexOf(Arguments, "--probably-coop-qa-workshop-return") >= 0;
+    internal static bool WorkshopRestarted => Array.IndexOf(Arguments, "--probably-coop-qa-workshop-restarted") >= 0;
+    internal static bool WorkshopRestartReady { get; set; }
     internal static bool TabletSmoke => Array.IndexOf(Arguments, "--probably-coop-qa-tablet-smoke") >= 0;
     internal static bool OpeningHandoff => Array.IndexOf(Arguments, "--probably-coop-qa-opening-mod-handoff") >= 0;
     internal static RoomModManifest.Entry OpeningProvider => new RoomModManifest.Entry("qa_opening_optional", "Opening Mod QA", "1", 0);

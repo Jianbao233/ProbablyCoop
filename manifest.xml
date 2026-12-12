@@ -1,11 +1,11 @@
 <Manifest>
   <ID>probably_coop</ID>
-  <Name>深空当铺联机｜双人合伙店 v0.3.9 / Probably Coop</Name>
+  <Name>深空当铺联机｜双人合伙店 v0.3.10 / Probably Coop</Name>
   <Author>ProbablyCoop Contributors</Author>
-  <ModVersion>0.3.9</ModVersion>
+  <ModVersion>0.3.10</ModVersion>
   <Description>双人原版前端协作经营、独立角色与随身物品、共享店铺和共同日结</Description>
   <GameVersions>
-    <Version>0.46</Version>
+    <Version>1.0.1</Version>
   </GameVersions>
   <Prerequisites />
   <Assemblies>
@@ -15,7 +15,5 @@
     <Capability>files</Capability>
     <Capability>steam</Capability>
     <Capability>network</Capability>
-    <Capability>native</Capability>
-    <Capability>reflection-external</Capability>
   </Capabilities>
 </Manifest>

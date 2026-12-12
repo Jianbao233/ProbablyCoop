@@ -27,11 +27,9 @@ internal static class NativeOpening
             .ToDictionary(perk => perk.id, StringComparer.Ordinal));
     private static CoopOpening pending;
     private static bool careerOnly, mixedBenefits;
-    private static readonly System.Reflection.FieldInfo LabelsField = AccessTools.Field(typeof(CodeInstruction), "labels");
-    private static System.Collections.IList Labels(CodeInstruction instruction) =>
-        (System.Collections.IList)LabelsField.GetValue(instruction);
-    private static bool CanInstallHostHooks => NativePlatform.SupportsAuthorityContract &&
-        NativePlatform.MatchesActorModule(typeof(NewGameData).Module, NativeActorCarryAccess.ExpectedMvid);
+    private static readonly Lazy<Action<GameInventory, bool>> BetaScenarioKit = new(() =>
+        ModReflect.StaticMethod<Action<GameInventory, bool>>(typeof(NewGameData), "GiveScenarioKit"));
+    private static bool CanInstallHostHooks => NativePlatform.IsAudited101Runtime;
     internal static bool CanHost => NativePlatform.SupportsHosting && CanInstallHostHooks;
 
     internal static CoopOpening Current => CoopRun.Armed && pending?.Request == NewGameData.Instance ? pending : null;
@@ -120,8 +118,7 @@ internal static class NativeOpening
         NativeActorPartnerSetup.Classify(id) == NativeActorPartnerSetup.PerkScope.Mixed &&
         opening.PartnerPerks.Any(perk => perk.id == id);
 
-    private static bool CareerOnly() => careerOnly;
-    private static void ApplySecondCareer()
+    private static void WithPartnerCareer(Action initialize)
     {
         var opening = Current;
         if (opening == null || careerOnly || opening.HostScenario.id == opening.PartnerScenario.id) return;
@@ -135,7 +132,7 @@ internal static class NativeOpening
             careerOnly = true;
             request.startType = opening.PartnerScenario.startType;
             request.startScenarioId = opening.PartnerScenario.id;
-            NewGameData.HandleInitialItem();
+            initialize();
             if (store.playerCash != checked(cash - opening.Cost(opening.PartnerScenario.id)))
                 throw new InvalidDataException("The partner career charged a different start cost.");
         }
@@ -145,6 +142,25 @@ internal static class NativeOpening
             request.startScenarioId = previousId;
             careerOnly = false;
         }
+    }
+
+    private static void GiveBetaScenarioKits(GameInventory inventory, bool kitOnly)
+    {
+        if (Current == null || kitOnly)
+        {
+            BetaScenarioKit.Value(inventory, kitOnly);
+            return;
+        }
+
+        // In 101, the caller owns common setup and perk awards. The native
+        // kit-only mode skips part of the profession, including the cost,
+        // signs, reputation and, for the Junker, the first queued customer.
+        void GiveCareer()
+        {
+            if (!ApplyRegisteredCareer()) BetaScenarioKit.Value(inventory, false);
+        }
+        GiveCareer();
+        WithPartnerCareer(GiveCareer);
     }
 
     private static bool ApplyRegisteredCareer()
@@ -202,50 +218,16 @@ internal static class NativeOpening
         }
         private static void Finalizer(bool __state) => mixedBenefits = __state;
 
-        // Keep the original career branches, and enter only that region on
-        // the second career's call. The native declaration of local 0 and
-        // the null check still execute before that jump.
-        internal static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> source, ILGenerator il)
+        internal static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> source)
         {
             var code = source.ToList();
-            var startType = AccessTools.Field(typeof(NewGameData), nameof(NewGameData.startType));
-            var getter = AccessTools.PropertyGetter(typeof(NewGameData), nameof(NewGameData.Instance));
-            var blackscreen = AccessTools.Method(typeof(StoreUIManager), "FinishBlackscreenSequence", new[] { typeof(bool) });
-            var sentinel = AccessTools.Method(typeof(StartingPerk), nameof(StartingPerk.IsSentinel));
-
-            int first = FindOnly(code, instruction => instruction.Calls(blackscreen)) - 2;
-            int careers = Enumerable.Range(first + 1, code.Count - first - 3)
-                .Single(i => code[i].Calls(getter) && code[i + 1].LoadsField(startType) &&
-                    (code[i + 2].opcode == OpCodes.Brfalse || code[i + 2].opcode == OpCodes.Brfalse_S));
-            int after = FindOnly(code, instruction => instruction.Calls(sentinel));
-            if (first < 0 || careers >= after || !Labels(code[after]).Contains(code[careers + 2].operand))
-                throw new InvalidDataException("Native career initialization region changed.");
-
-            var only = AccessTools.Method(typeof(NativeOpening), nameof(CareerOnly));
-            var second = AccessTools.Method(typeof(NativeOpening), nameof(ApplySecondCareer));
-            var custom = AccessTools.Method(typeof(NativeOpening), nameof(ApplyRegisteredCareer));
-            var returnLabel = il.DefineLabel();
-            var careerLabel = il.DefineLabel();
-            var afterCareerLabel = il.DefineLabel();
-            var done = code.Last();
-            if (done.opcode != OpCodes.Ret) throw new InvalidDataException("Native career return changed.");
-            Labels(done).Add(returnLabel);
-            var startCareer = new CodeInstruction(OpCodes.Call, custom);
-            foreach (object label in Labels(code[careers])) Labels(startCareer).Add(label);
-            Labels(code[careers]).Clear();
-            Labels(startCareer).Add(careerLabel);
-            var stopReplay = new CodeInstruction(OpCodes.Call, only);
-            foreach (object label in Labels(code[after])) Labels(stopReplay).Add(label);
-            Labels(stopReplay).Add(afterCareerLabel);
-            stopReplay.blocks.AddRange(code[after].blocks);
-            Labels(code[after]).Clear();
-            code[after].blocks.Clear();
-            code.InsertRange(after, new[] { stopReplay, new CodeInstruction(OpCodes.Brtrue, returnLabel), new CodeInstruction(OpCodes.Call, second) });
-            code.InsertRange(careers, new[] { startCareer, new CodeInstruction(OpCodes.Brtrue, afterCareerLabel) });
-            var skipShared = new CodeInstruction(OpCodes.Call, only);
-            foreach (object label in Labels(code[first])) Labels(skipShared).Add(label);
-            Labels(code[first]).Clear();
-            code.InsertRange(first, new[] { skipShared, new CodeInstruction(OpCodes.Brtrue, careerLabel) });
+            var kit = AccessTools.Method(typeof(NewGameData), "GiveScenarioKit",
+                new[] { typeof(GameInventory), typeof(bool) });
+            int call = FindOnly(code, instruction => instruction.Calls(kit));
+            if (call < 1 || !code[call - 1].LoadsConstant(0L))
+                throw new InvalidDataException("Native opening no longer requests a full career kit.");
+            code[call] = new CodeInstruction(code[call]) { operand =
+                AccessTools.Method(typeof(NativeOpening), nameof(GiveBetaScenarioKits)) };
             return code;
         }
     }
@@ -332,11 +314,13 @@ internal static class NativeOpening
             [nameof(PlayerStore.IsGunsmithStart)] = NewGameData.StartType.GUNSMITH,
             [nameof(PlayerStore.IsChemistStart)] = NewGameData.StartType.DRUG_DEALER,
             [nameof(PlayerStore.IsAquafarmerStart)] = NewGameData.StartType.AQUAFARMER,
-            [nameof(PlayerStore.IsRancherStart)] = NewGameData.StartType.RANCHER
+            [nameof(PlayerStore.IsRancherStart)] = NewGameData.StartType.RANCHER,
+            [nameof(PlayerStore.IsJunkerStart)] = NewGameData.StartType.SCAV
         };
 
         private static IEnumerable<System.Reflection.MethodBase> TargetMethods() =>
-            CareerByMethod.Keys.Select(name => (System.Reflection.MethodBase)AccessTools.Method(typeof(PlayerStore), name));
+            CareerByMethod.Keys.Where(name => name != nameof(PlayerStore.IsJunkerStart) || NativePlatform.IsAudited101Runtime)
+                .Select(name => ModReflect.Target(typeof(PlayerStore), name, Type.EmptyTypes));
 
         private static void Postfix(PlayerStore __instance, System.Reflection.MethodBase __originalMethod, ref bool __result)
         {
@@ -367,14 +351,18 @@ internal static class NativeOpening
                 bool firstLesson = !store.isDisplayCaseIntroduced;
                 nativeGift();
                 if (!firstLesson || !store.isDisplayCaseIntroduced || !ReferenceEquals(NativeActorSession.Current?.Store, store)) return;
-                foreach (string sign in missing) store.AddDirectSellingItemToTable(sign, isOwend: true);
+                foreach (string sign in missing)
+                    if (sign == "sign_ruined_machine")
+                        store.AddDirectSellingItemToTable(ItemFeatureHelper.SetShabby(DirectoryMaster.Item(sign)), isOwend: true);
+                    else
+                        store.AddDirectSellingItemToTable(sign, isOwend: true);
             };
         }
 
         private static string[] DisplayCaseSigns(NewGameData.StartType career) => career switch
         {
             NewGameData.StartType.WATER_MERCHANT => new[] { "sign_water" },
-            NewGameData.StartType.SCAV => new[] { "sign_material" },
+            NewGameData.StartType.SCAV => new[] { "sign_ruined_machine" },
             _ => new[] { "sign_food", "sign_household" }
         };
     }

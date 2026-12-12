@@ -13,6 +13,8 @@ namespace ProbablyCoop;
 internal sealed partial class NativeBackgroundQa
 {
     private readonly bool pairedOpeningQa = Array.IndexOf(Environment.GetCommandLineArgs(), "--probably-coop-qa-paired-opening") >= 0;
+    private readonly bool headlessOpeningQa = Array.IndexOf(Environment.GetCommandLineArgs(),
+        "--probably-coop-qa-headless-opening") >= 0;
     private readonly bool modOpeningQa = Array.IndexOf(Environment.GetCommandLineArgs(), "--probably-coop-qa-mod-opening") >= 0;
     private readonly bool mentoredOpeningQa = Array.IndexOf(Environment.GetCommandLineArgs(), "--probably-coop-qa-mentored-opening") >= 0;
     private const string ModCareerId = "cooperative_brewer_fixture";
@@ -46,7 +48,9 @@ internal sealed partial class NativeBackgroundQa
         ? reverseOpeningQa ? "water_merchant" : ModCareerId : StartingScenario.GetByStartType(PairedPartnerCareer).id;
     private int pairedStep, pairedTravelStep, securityFrames;
     private Guid firstOpeningDraft;
-    private string openingJoinCopy;
+    private string openingJoinCopy, joinRetryCode;
+    private NativeActorCheckpoint.Envelope joinRetryCheckpoint;
+    private bool joinRetryVerified;
     private double openingRejoinAt;
     private int rentStep;
     private bool labelLocaleChecked, labelLocaleOpened;
@@ -67,8 +71,55 @@ internal sealed partial class NativeBackgroundQa
 
     private void TickPairedOpening(RoomSelector room, CoopPanel panel, NativeShop shop, bool inMenu, double now)
     {
-        Require(!Application.isBatchMode && now - started < (independentReconnectQa ? 180 : 130),
-            "paired opening or security movement timed out");
+        bool offscreenShot = Application.isBatchMode && (survivorShotQa || fatalAugShotQa);
+        bool joinReview = NativeJoinWizardQa.Enabled;
+        bool joinReviewRejectsGuest = joinReview && (NativeJoinWizardQa.Blocked || NativeJoinWizardQa.LateFailure);
+        bool waitingForPeer = headlessOpeningQa && !joinReviewRejectsGuest &&
+            (headlessIndependentGuestReady || !independentTravelQa && pairedStep == 4) || offscreenShot && pairedStep == 7 || joinRetryVerified;
+        bool hasGraphics = SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null;
+        Require(headlessOpeningQa
+                ? Application.isBatchMode && hasGraphics == (joinReview || modOpeningQa)
+                : !Application.isBatchMode || offscreenShot && hasGraphics,
+            "opening QA was launched in the wrong graphics mode");
+        Require(now - started < (independentReconnectQa || headlessOpeningQa || offscreenShot ? 180 : 130),
+            "paired opening or travel timed out");
+        if (waitingForPeer)
+        {
+            if (host && NativeJoinWizardQa.WorkshopReturn &&
+                ModHelper.ReadModDataFileText("probably_coop", "qa-workshop-resume-verified.txt") != room.Code) return;
+            // Standalone openings and shooting checks finish after both seats report success.
+            // For an outing it stays connected until the host verifies the last return.
+            bool finished = !host && !independentTravelQa
+                ? room.IsGuest && ModHelper.ReadModDataFileText("probably_coop", "qa-opening-verified.txt") == room.Code
+                : room.Session?.State != LinkState.Connected;
+            if (finished) Finish(host ? "PASS host runtime" : "PASS guest runtime");
+            return;
+        }
+        if (!host && NativeJoinWizardQa.WorkshopReturn)
+        {
+            if (NativeJoinWizardQa.WorkshopRestartReady)
+            {
+                Finish("PASS guest Workshop restart requested", 81);
+                return;
+            }
+            if (NativeJoinWizardQa.WorkshopRestarted && inMenu && pairedStep == 0)
+            {
+                panel.QaResumeWorkshopRoom();
+                pairedStep = 9;
+                return;
+            }
+            if (pairedStep == 9 && NativeWorld.Guest?.Ready == true)
+            {
+                if (panel.QaHasSavedWorkshopRoom) return;
+                Record("PASS guest Workshop resume", "fresh process rejoined through the restored room action and cleared the saved entry");
+                pairedStep = 3;
+            }
+        }
+        if (registeredOpeningArchiveQa)
+        {
+            TickRegisteredOpeningArchive(room, panel, shop, inMenu);
+            return;
+        }
         if (verifyOpeningRestartQa)
         {
             TickRestoredOpening(room, panel, shop, inMenu);
@@ -78,10 +129,11 @@ internal sealed partial class NativeBackgroundQa
         if (host && pairedStep == 0 && inMenu && room.IsHost)
         {
             Require(CoopRun.ListCheckpoints().Count == 0, "paired opening requires an empty isolated save profile");
+            joinRetryCode = room.Code;
             ModHelper.WriteModDataFileText("probably_coop", "qa-room.txt", room.Code);
             pairedStep = 1;
         }
-        if (NativeJoinWizardQa.Enabled && (NativeJoinWizardQa.Blocked || NativeJoinWizardQa.LateFailure))
+        if (joinReviewRejectsGuest)
         {
             if (!host && pairedStep == 3 && inMenu && !room.IsGuest &&
                 (NativeJoinWizardQa.Blocked || room.Status == "sync_failed"))
@@ -90,15 +142,47 @@ internal sealed partial class NativeBackgroundQa
                 Require(!NativeGuest.Active && !PlayerStore.HasInstance &&
                     UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "EmporiumMenu",
                     $"failed join cleanup incomplete: guest={NativeGuest.Active} store={PlayerStore.HasInstance}");
-                Finish("PASS guest join review recovery");
+                Record("PASS guest join review recovery", NativeJoinWizardQa.LateFailure ? "failed projection returned to the native menu" : "required extension prevented entry");
+                if (NativeJoinWizardQa.LateFailure)
+                {
+                    pairedStep = 8;
+                    panel.QaRetryFailedJoin(joinRetryCode);
+                }
+                else Finish("PASS guest runtime");
                 return;
             }
             if (host && (pairedStep is 3 or 4) && shop != null && room.IsHost && room.Session?.State != LinkState.Connected)
             {
                 Require(CoopRun.VerifyCheckpoint(PlayerStore.Instance, 1), "rejected guest changed the host checkpoint");
-                Finish("PASS host join review retained room");
+                Record("PASS host join review retained room", "original checkpoint verified after the rejected guest left");
+                if (NativeJoinWizardQa.LateFailure)
+                {
+                    joinRetryCheckpoint = NativeActorSession.Current.VerifiedCheckpoint;
+                    pairedStep = 8;
+                }
+                else Finish("PASS host runtime");
                 return;
             }
+        }
+        if (NativeJoinWizardQa.LateFailure && pairedStep == 8)
+        {
+            if (room.Session?.State != LinkState.Connected || inMenu ||
+                (host ? shop == null : NativeWorld.Guest?.Ready != true)) return;
+            var store = PlayerStore.Instance;
+            int day = StoreStation.Instance.dayCounter;
+            Require(room.Code == joinRetryCode && day == 1 &&
+                EmporiumEntry.Instance.invElement.childItems.Any(item => item.identifier == "water_jug"),
+                "original room or missing water jug was not restored on retry");
+            if (host)
+            {
+                Require(NativeActorSession.Current?.VerifiedCheckpoint?.Checkpoint == joinRetryCheckpoint.Checkpoint &&
+                    CoopRun.VerifyCheckpoint(store, day), "guest retry replaced the host's confirmed checkpoint");
+            }
+            else
+                Require(store.saveSlotId == -1, "guest retry created a native save slot");
+            Record(host ? "PASS host original room retry" : "PASS guest original room retry", $"day={day} cash={store.playerCash}");
+            joinRetryVerified = true;
+            return;
         }
         if (!host && NativeJoinWizardQa.OpeningHandoff && inMenu && pairedStep == 5)
         {
@@ -170,6 +254,7 @@ internal sealed partial class NativeBackgroundQa
             }
             if (labelLocaleQa) ChooseNativePerk("maimed");
             AccessTools.Method(typeof(NewGamePerksUI), "OnContinueClicked").Invoke(null, null);
+            if (NativeJoinWizardQa.LateFailure) joinRetryCode = room.Code;
             Record("PASS guest-full-opening-picker", $"native menu contained {visible.Count} perks and submitted starting plumbing");
             pairedStep = 3;
         }
@@ -240,6 +325,7 @@ internal sealed partial class NativeBackgroundQa
             NativeOffscreenCapture.Capture("qa-paired-opening");
             pairedStep = 4;
         }
+        if (headlessOpeningQa) return;
         if (labelLocaleQa && !TickLabelLocaleQa()) return;
         if (!TickPairedTravel()) return;
         if (survivorShotQa) { TickButcherSurvivor(); return; }
@@ -803,7 +889,13 @@ internal sealed partial class NativeBackgroundQa
                 NativeActorPartnerSetup.IsComplete(store.modData[NativeActorPartnerSetup.SaveKey], session.Run.Run),
                 "the saved companion selection does not distinguish personal and shared perks");
         }
-        Finish("PASS registered career and perk paired opening");
+        if (headlessOpeningQa)
+        {
+            Record(host ? "PASS host registered opening" : "PASS guest registered opening",
+                "native and registered careers, one starting package each, scoped perks and verified opening with rent");
+            pairedStep = 4;
+        }
+        else Finish("PASS registered career and perk paired opening");
     }
 
     private static void ChooseNativePerk(string id)

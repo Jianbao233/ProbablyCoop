@@ -448,12 +448,14 @@ internal static partial class NativeMirrorProbe
         if (FindUnchanged(data) is PixelElement same) return same;
         var previous=FindExisting(data) as PixelElement;
         int oldWidth=previous?.widthPixels ?? 0,oldHeight=previous?.heightPixels ?? 0;
-        bool oldFill=previous is MachineryButton oldButton && oldButton.fillWidth;
+        bool oldFill=previous switch { MachineryButton oldButton => oldButton.fillWidth,
+            MachineryProgressBar oldProgress => oldProgress.fillWidth, _ => false };
         var result = ReadElementCore(data);
+        bool fill=result switch { MachineryButton button => button.fillWidth,
+            MachineryProgressBar progress => progress.fillWidth, _ => false };
         // Reusing a parent must still propagate genuine layout size changes.
         // Value-only updates of equal dimensions avoid a whole-tree reattach.
-        if(ReferenceEquals(previous,result) && (result.widthPixels!=oldWidth || result.heightPixels!=oldHeight ||
-            result is MachineryButton button && button.fillWidth!=oldFill))
+        if(ReferenceEquals(previous,result) && (result.widthPixels!=oldWidth || result.heightPixels!=oldHeight || fill!=oldFill))
             NativeReplicaGraph.NotifySizeChanged(result);
         Remember(result, data);
         return result;
@@ -620,8 +622,8 @@ internal static partial class NativeMirrorProbe
         {
 #if PROBABLY_COOP_GRID_QA
             if (NativeBackgroundQa.Enabled && NativeBackgroundQa.IsGuestProduct && NativeGuest.Active &&
-                NativeJoinWizardQa.Enabled && NativeJoinWizardQa.LateFailure &&
-                (string)data?["fields"]?["<identifier>k__BackingField"] == "water_jug")
+                NativeJoinWizardQa.Enabled &&
+                (string)data?["fields"]?["<identifier>k__BackingField"] == "water_jug" && NativeJoinWizardQa.InjectProjectionFault())
                 throw new System.IO.InvalidDataException("QA guest projection fault");
 #endif
             return HydrateCore(data);
