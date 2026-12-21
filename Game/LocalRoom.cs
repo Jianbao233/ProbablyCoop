@@ -135,9 +135,19 @@ internal sealed class LocalRoom : ICoopRoom
     }
 
     public void Approve() { if(IsHost) Session.ApproveJoin(); }
-    public void Decline() { if(IsHost) Session.DeclineJoin(Time.realtimeSinceStartupAsDouble); }
+    internal string IssueReturnCode() => IsHost && lan ? link.IssueReturnCode(Time.realtimeSinceStartupAsDouble) : "";
+    public void Decline()
+    {
+        if (!IsHost) return;
+        link.RevokeReturnCode();
+        Session.DeclineJoin(Time.realtimeSinceStartupAsDouble);
+    }
     public void SetAcceptingJoins(bool enabled)
-    { if(IsHost) Session.SetAcceptingJoins(enabled,Time.realtimeSinceStartupAsDouble); }
+    {
+        if (!IsHost) return;
+        if (!enabled) link.RevokeReturnCode();
+        Session.SetAcceptingJoins(enabled,Time.realtimeSinceStartupAsDouble);
+    }
 
     public void Leave(string status = "idle")
     {

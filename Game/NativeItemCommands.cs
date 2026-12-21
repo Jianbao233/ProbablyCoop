@@ -182,6 +182,13 @@ internal sealed partial class NativeWorld
                 if((string)command["contents"]!=ContentsProof(item)) return (ushort)ShopResult.Stale;
                 item.TryUnloadAll((bool)command["value"]); break;
             case "activate":
+                if (NativeContainerAccess.Ruin(item))
+                {
+                    if(!GeneralHelper.IsItemOwned(item) || item.contentWindow?.openCallback is not { } open ||
+                        item.contentWindow.isLocked || NativeContainerAccess.IsSealed(item)) return (ushort)ShopResult.Unavailable;
+                    if(NativeContainerAccess.NeedsParts(item)) open();
+                    break;
+                }
                 if (NativeContainerAccess.IsHiddenStash(item))
                 {
                     if (NativeContainerAccess.IsSealed(item) || item.contentWindow?.openCallback is not { } openStash)

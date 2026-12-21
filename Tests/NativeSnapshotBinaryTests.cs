@@ -15,6 +15,15 @@ internal static class NativeSnapshotBinaryTests
             ["nullString"]=new JValue((string)null)
         };
         var encoded=NativeSnapshotBinary.Pack(scalars);
+        var originalBytes=encoded.ToArray();
+        System.Threading.Tasks.Parallel.For(0,32,i=>{
+            var packet=new JObject { ["machine"]=i, ["nested"]=new JArray(
+                new string('水',341)+(i%2==0?"x":"💧"),"","回收",new string('x',i*100)) };
+            var packed=NativeSnapshotBinary.Pack(packet);
+            Check(JToken.DeepEquals(packet,NativeSnapshotCodec.Unpack(packed)),"overlapping packet scratch buffers");
+        });
+        Check(encoded.SequenceEqual(originalBytes) && encoded.SequenceEqual(NativeSnapshotBinary.Pack(scalars)),
+            "reused output changed wire bytes");
         var decoded=NativeSnapshotCodec.Unpack(encoded);
         Check(JToken.DeepEquals(scalars,decoded),"exact scalar roundtrip");
         Check(decoded["literalDate"].Type==Newtonsoft.Json.Linq.JTokenType.String,"literal text became a date");

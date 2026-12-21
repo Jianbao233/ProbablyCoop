@@ -74,6 +74,15 @@ internal sealed class CoopSession
         if (host) session = Guid.NewGuid();
     }
 
+    // Discard a probe that spent time in the background. Do not extend the
+    // silence deadline or replay commands, and let Tick send the normal Ping.
+    internal void RequestForegroundProbe()
+    {
+        if (State != LinkState.Connected) return;
+        Measurements.CancelPendingProbe();
+        nextProbe = 0;
+    }
+
     internal void ObserveNetworkPump(double now)
     {
         if (State == LinkState.Connected)

@@ -25,7 +25,9 @@ internal sealed class NativeModelContext
     internal GameItem CaptureOwner;
     internal NativeSnapshotIndex Prepared { get; private set; }
     internal NativeDeferredFields Deferred { get; private set; }
-    internal uint Id(object value) => value == null ? 0 : ids.GetValue(value, _ => new Identity { Id = ++next }).Id;
+    private readonly ConditionalWeakTable<object,Identity>.CreateValueCallback createIdentity;
+    public NativeModelContext() { createIdentity=_=>new Identity { Id=++next }; }
+    internal uint Id(object value) => value == null ? 0 : ids.GetValue(value,createIdentity).Id;
     internal bool IsCaptured(object value) => value!=null && ids.TryGetValue(value,out var known) &&
         Objects.TryGetValue(known.Id,out var current) && ReferenceEquals(current,value);
     internal void RetainCaptured(object value,uint id)
@@ -75,8 +77,12 @@ internal sealed class NativeModelContext
         // A recreated host root can receive a new identity while this guest
         // reuses its native fixture renderer. Removing the old alias must not
         // destroy the same object retained under the new authoritative id.
+        List<uint> removed=null;
+        foreach(uint id in Objects.Keys)
+            if(!Seen.Contains(id)) (removed??=new List<uint>()).Add(id);
+        if(removed==null) return;
         var retained=replica ? new HashSet<object>(Objects.Where(pair=>Seen.Contains(pair.Key)).Select(pair=>pair.Value)) : null;
-        foreach (uint id in Objects.Keys.Where(id => !Seen.Contains(id)).ToArray())
+        foreach (uint id in removed)
         {
             if(replica && !retained.Contains(Objects[id])) DestroyReplicaObject(Objects[id]);
             Objects.Remove(id); Data.Remove(id);

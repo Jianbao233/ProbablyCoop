@@ -18,6 +18,9 @@ internal sealed class CoopRuntime : MonoBehaviour
     private NativeGuest guest;
     private NativeWorld world;
     private NativePointer pointer;
+    private readonly MobileRoomLifecycle mobile = new();
+    private void OnApplicationFocus(bool focused) => mobile.Focus(focused);
+    private void OnApplicationPause(bool paused) => mobile.Pause(paused);
     private readonly NativeDayUi dayUi = new NativeDayUi();
     private readonly NativePartnerJoin partnerJoin = new NativePartnerJoin();
     private readonly CoopOpeningLobby opening = new CoopOpeningLobby();
@@ -214,6 +217,13 @@ internal sealed class CoopRuntime : MonoBehaviour
             NativeShop.Gate = shop != null && (shop.BlocksWorldCommands || shop.GuestOutside || room.IsHost)
                 ? shop : null;
             captureAfterReceive ??= CaptureHostAfterReceive;
+            bool foreground = mobile.Tick(room.HasLobby &&
+                (room.IsHost || room.Session?.State is LinkState.Handshake or LinkState.Connected), CoopSettings.KeepAwake);
+            if (foreground && CoopSettings.CheckOnResume && room.Session?.State == LinkState.Connected)
+            {
+                room.Session.RequestForegroundProbe();
+                Debug.Log("[probably_coop] foreground connection check requested");
+            }
             room.Tick(captureAfterReceive);
             var connection = room.Session;
             if (guest?.ReloadRequested(connection) == true)
@@ -455,6 +465,7 @@ internal sealed class CoopRuntime : MonoBehaviour
     {
         if (stopped) return;
         stopped = true;
+        mobile.Reset();
         steamJoin.Dispose();
 #if PROBABLY_COOP_GRID_QA
         if (architectureQa != null)
@@ -501,6 +512,7 @@ internal sealed class CoopRuntime : MonoBehaviour
 
     private void CloseSession()
     {
+        mobile.Reset();
         opening.Dispose();
         NativeActorCarryUi.Reset();
         partnerJoin.Dispose();

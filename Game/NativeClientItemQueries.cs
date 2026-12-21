@@ -9,24 +9,50 @@ namespace ProbablyCoop;
 
 internal sealed partial class NativeWorld
 {
-    private JObject CaptureClientItemQueries(StoreClient client)
+    private List<(uint Id,int Mask)> lastClientRows;
+
+    private JObject CaptureClientItemQueries(StoreClient client, NativeDeferredFields fields)
     {
         using var timing=NativePerformance.Measure("host.client_item_queries");
         var preference=client.willAcceptItem;
-        var rows=new JArray();
+        bool foldQueries=preference==null && NativeClientItemQueries.CanFoldQueries();
+        var rows=new NativeDeferredFields.ClientRows(lastClientRows);
         foreach(var pair in model.Objects)
         {
             if(pair.Value is not GameItem item) continue;
-            int mask=(client.IsClientBuyingThisItem(item,false) ? 1 : 0) |
-                (client.IsClientBuyingThisItem(item,true) ? 2 : 0) |
-                (client.IsClientRefusingItem(item,false) ? 4 : 0) |
-                (client.IsClientRefusingItem(item,true) ? 8 : 0) |
-                (preference?.Invoke(item)==true ? 16 : 0) |
-                (client.CanClientExposeAnyFeature(item) ? 32 : 0) |
-                (client.CanClientExposeAnyFeatureDeep(item) ? 64 : 0);
-            rows.Add(new JArray(pair.Key,mask));
+            rows.Add(pair.Key,ClientItemMask(client,item,preference,foldQueries));
         }
-        return new JObject { ["preference"]=preference!=null,["items"]=rows };
+        lastClientRows=rows.Finish();
+        return fields.StageClientQueries(preference!=null,lastClientRows);
+    }
+
+    // Rev5 only consults ignoreContents for a content window. Preserve the
+    // original invocation order for custom buyers and patched queries.
+    internal static int ClientItemMask(StoreClient client,GameItem item,Func<GameItem,bool> preference,bool foldQueries)
+    {
+        if(foldQueries && preference==null)
+        {
+            bool refuses=client.IsClientRefusingItem(item,false);
+            bool buys=!refuses && NativeClientItemQueries.BuyAfterRefusalCheck(client,item);
+            // Ignoring contents can remove a rejection but cannot add one.
+            // If the whole item passed, both purchase modes use the same rules.
+            int mask=(buys ? 3 : 0) | (refuses ? 12 : 0);
+            bool leaf=item.contentWindow==null;
+            if(!leaf && refuses && !client.IsClientRefusingItem(item,true))
+                mask=4 | (client.IsClientBuyingThisItem(item,true) ? 2 : 0);
+            bool exposes=client.CanClientExposeAnyFeature(item);
+            // A feature or ammo check may invoke a mod-provided delegate twice.
+            bool deep=leaf && item.itemFeatures.Count==0 && !AmmoBoxHelper.IsAmmoBox(item)
+                ? exposes : client.CanClientExposeAnyFeatureDeep(item);
+            return mask | (exposes ? 32 : 0) | (deep ? 64 : 0);
+        }
+        return (client.IsClientBuyingThisItem(item,false) ? 1 : 0) |
+            (client.IsClientBuyingThisItem(item,true) ? 2 : 0) |
+            (client.IsClientRefusingItem(item,false) ? 4 : 0) |
+            (client.IsClientRefusingItem(item,true) ? 8 : 0) |
+            (preference?.Invoke(item)==true ? 16 : 0) |
+            (client.CanClientExposeAnyFeature(item) ? 32 : 0) |
+            (client.CanClientExposeAnyFeatureDeep(item) ? 64 : 0);
     }
     private void BindClientItemQueries(StoreClient client,JObject data)
     {
@@ -50,6 +76,47 @@ internal sealed partial class NativeWorld
 // items fail closed until their authoritative projection has arrived.
 internal static class NativeClientItemQueries
 {
+    // On unmodified Rev5 the first call in Buying is Refusing with the same
+    // arguments. Consume that result once. No later sale, child or actor can
+    // see it, even if native code throws or another callback re-enters.
+    [ThreadStatic] private static StoreClient checkedClient;
+    [ThreadStatic] private static GameItem checkedItem;
+    internal static bool BuyAfterRefusalCheck(StoreClient client,GameItem item)
+    {
+        checkedClient=client; checkedItem=item;
+        try { return client.IsClientBuyingThisItem(item,false); }
+        finally { checkedClient=null; checkedItem=null; }
+    }
+
+    private static class NativeBuyContract
+    {
+        internal static readonly System.Reflection.MethodInfo[] Queries={
+            AccessTools.Method(typeof(StoreClient),nameof(StoreClient.IsClientBuyingThisItem),new[]{typeof(GameItem),typeof(bool)}),
+            AccessTools.Method(typeof(StoreClient),nameof(StoreClient.IsClientRefusingItem),new[]{typeof(GameItem),typeof(bool)}),
+            AccessTools.Method(typeof(StoreClient),nameof(StoreClient.CanClientExposeAnyFeature)),
+            AccessTools.Method(typeof(StoreClient),nameof(StoreClient.CanClientExposeAnyFeatureDeep)),
+            AccessTools.Method(typeof(StoreClient),nameof(StoreClient.GetInspectableChildren)),
+            AccessTools.Method(typeof(GameItem),nameof(GameItem.IsTag),new[]{typeof(string)}),
+            AccessTools.Method(typeof(GameItem),nameof(GameItem.GetGameItemType))
+        };
+    }
+
+    internal static bool CanFoldQueries()
+    {
+        if(NativePlatform.IsAndroid || !NativePlatform.IsPublicRev5) return false;
+        // Check once per capture, not once per item. Late Harmony installs
+        // must get the full call set even for an already present customer.
+        foreach(var method in NativeBuyContract.Queries)
+        {
+            if(method==null) return false;
+            var info=Harmony.GetPatchInfo(method);
+            if(info==null) continue;
+            foreach(var owner in info.Owners)
+                if(owner!="mod.probably_coop") return false;
+        }
+        return true;
+    }
+
     private static readonly ConditionalWeakTable<StoreClient,Dictionary<GameItem,byte>> views=new ConditionalWeakTable<StoreClient,Dictionary<GameItem,byte>>();
     internal static void Bind(StoreClient client,Dictionary<GameItem,byte> values,bool preference)
     {
@@ -74,7 +141,14 @@ internal static class NativeClientItemQueries
     private static class Refusing
     {
         private static bool Prefix(StoreClient __instance,GameItem __0,bool __1,ref bool __result)
-        { if(!Read(__instance,__0,out byte mask)) return true; __result=(mask&(__1 ? 8 : 4))!=0; return false; }
+        {
+            if(checkedClient!=null && !__1 && ReferenceEquals(checkedClient,__instance) && ReferenceEquals(checkedItem,__0))
+            {
+                checkedClient=null; checkedItem=null; __result=false; return false;
+            }
+            if(!Read(__instance,__0,out byte mask)) return true;
+            __result=(mask&(__1 ? 8 : 4))!=0; return false;
+        }
     }
     [HarmonyPatch(typeof(StoreClient),nameof(StoreClient.CanClientExposeAnyFeature))]
     private static class Exposing

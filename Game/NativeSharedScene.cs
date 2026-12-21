@@ -287,7 +287,7 @@ internal sealed partial class NativeWorld
     internal bool HostWithoutTravelPartner => host && !peerConnected;
 
     private bool HasTravelConsent(string destination, byte actor, int ready) =>
-        ready == 3 || (destination == "return" && actor == 1 && HostWithoutTravelPartner);
+        ready == 3 || (actor == 1 && HostWithoutTravelPartner);
 
     private bool TravelIsBlocked(NativeActorSession session)
     {

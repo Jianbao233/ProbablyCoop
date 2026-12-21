@@ -33,6 +33,8 @@ internal sealed partial class NativeWorld
     private bool projectionFaulted;
     private double nextCapture;
     private double nextIdleCapture;
+    private readonly PassiveCaptureWindow passiveWindow=new PassiveCaptureWindow();
+    private PlayerStore.StoreState lastCaptureState;
     private bool captureWake;
     private ulong lastCaptureContext, lastClockCommand;
     private bool anchorClockThisCapture;
@@ -48,6 +50,7 @@ internal sealed partial class NativeWorld
     private string budgetConfirmationToken;
     private Task<DecodedSnapshot> decoding;
     private Task<EncodedSnapshot> encoding;
+    private Func<CancellationToken,EncodedSnapshot> pendingPassivePack;
     private NativeRecordBasis authorityBasis;
     private ulong authorityBaseRevision;
     private EncodedSnapshot awaitingFull;
@@ -176,7 +179,7 @@ internal sealed partial class NativeWorld
         contentsProofs.Clear(); contentsProofRows.Clear();
         decodeLifetime.Cancel(); decodeLifetime.Dispose();
         ResetCaptureChanges();
-        decoding=null; encoding=null;
+        decoding=null; encoding=null; pendingPassivePack=null;
         awaitingFull=null; authorityBasis=null; guestBasis=null; guestBaseBytes=null;
         if(ReferenceEquals(Guest,this)) { ReleaseReplicaCustomer(); Guest=null; }
         if(ReferenceEquals(Host,this)) { EndSharedPhone(); Host=null; }
@@ -208,6 +211,17 @@ internal sealed partial class NativeWorld
             VerifyStockSlice(Time.realtimeSinceStartupAsDouble);
             if(touching || Input.GetMouseButtonDown(0) || Input.GetMouseButtonUp(0) ||
                 Input.GetMouseButtonUp(1) || Input.GetKeyDown(KeyCode.Space)) captureWake=true;
+        }
+        if(pendingPassivePack!=null)
+        {
+            var encode=pendingPassivePack;
+            pendingPassivePack=null;
+            if(peerConnected && !connection.SynchronizationFailed && encodingGeneration==peerGeneration &&
+                encodingStamp.IsCurrent(connection))
+            {
+                encoding=CoopBackgroundWork.Start(decodeLifetime.Token,encode);
+                return;
+            }
         }
         if(connection.SynchronizationFailed) return;
         if(encoding!=null)
@@ -287,17 +301,34 @@ internal sealed partial class NativeWorld
             now<viewsExpiry && (remoteViews.Count>0 || remoteHover!=0) ||
             androidHost && (touching || shop.Settling || MapUIManager.Instance.IsInTransit ||
                 store.isHandlingShootout || store.isClientBeingArrested);
-        // Commands explicitly set nextCapture to zero. Known native changes wake the
-        // normal lane. The port still reads every field per capture; only its idle
-        // cadence changes, so unhooked writes have a bounded verification pass.
-        if(basis!=null && nextCapture!=0 && now<nextIdleCapture && !captureWake &&
-            (!androidHost || !liveCapture) &&
-            !HasExternalCaptureWriters && NativeCaptureComparison.Current==null && !ForceFullCaptureCadence &&
-            lastCaptureContext==operationContext.Generation &&
-            lastCaptureCash==store.playerCash && lastCaptureDay==day &&
-            ReferenceEquals(lastCaptureCustomer,store.currentClientInstance) && Equals(lastCaptureMap,map) &&
-            lastCaptureArrival==store.isClientArrived && lastCaptureDragging==dragging)
+        // Repeated native heat ticks dirty an entire nested machine bay. Sample
+        // the latest state only while nobody is interacting. Never round values
+        // or change the checkpoint that a guest is referencing.
+        bool changed=basis==null || nextCapture==0 || captureWake || lastClockCommand!=connection.CompletedRequest ||
+            lastCaptureContext!=operationContext.Generation || lastCaptureCash!=store.playerCash || lastCaptureDay!=day ||
+            !ReferenceEquals(lastCaptureCustomer,store.currentClientInstance) || !Equals(lastCaptureMap,map) ||
+            lastCaptureArrival!=store.isClientArrived || lastCaptureDragging!=dragging || lastCaptureState!=store.storeState;
+        bool busy=dragging || partnerLease.ActiveSerial!=0 || touching ||
+            now<viewsExpiry && (remoteViews.Count!=0 || remoteHover!=0 || remoteTools.Count!=0) ||
+            shop.Settling || MapUIManager.Instance.IsInTransit || store.isHandlingShootout || store.isClientBeingArrested;
+        // A customer enters over several native ticks. A complete read still
+        // happens now, but don't also contend with its encoder in this tick.
+        bool entering=denseTooltips && !androidHost && !FullCaptureRequested && modExtensions?.Count==0 &&
+            store.storeState==PlayerStore.StoreState.OPEN && store.currentClientInstance!=null &&
+            (!store.isClientArrived || !lastCaptureArrival || !ReferenceEquals(lastCaptureCustomer,store.currentClientInstance)) &&
+            !MapUIManager.Instance.IsOutside && !Input.GetMouseButtonDown(0) && !Input.GetMouseButtonUp(0) &&
+            !Input.GetMouseButtonUp(1) && !Input.GetKeyDown(KeyCode.Space) &&
+            lastClockCommand==connection.CompletedRequest && lastCaptureCash==store.playerCash && lastCaptureDay==day &&
+            Equals(lastCaptureMap,map);
+        bool waiting=store.storeState==PlayerStore.StoreState.OPEN && store.currentClientInstance!=null && store.isClientArrived;
+        bool passive=denseTooltips && !androidHost && !FullCaptureRequested && modExtensions?.Count==0 &&
+            !MapUIManager.Instance.IsOutside && store.lockNextBellFlag==0 &&
+            (waiting || store.storeState==PlayerStore.StoreState.MORNING && store.currentClientInstance==null);
+        if(NativeCaptureComparison.Current==null && !ForceFullCaptureCadence &&
+            passiveWindow.Defer(now,changed,busy,passive,waiting,
+                now<nextIdleCapture && (!androidHost || !liveCapture) && !HasExternalCaptureWriters))
         { PrefetchTooltipReads(); return; }
+        lastCaptureState=store.storeState;
         if(authorityBasis==null && !PrepareJoinCheckpoint(now)) return;
         anchorClockThisCapture=basis==null || lastClockCommand!=connection.CompletedRequest ||
             lastCaptureContext!=operationContext.Generation || lastCaptureCash!=store.playerCash || lastCaptureDay!=day ||
@@ -307,9 +338,7 @@ internal sealed partial class NativeWorld
         lastCaptureCustomer=store.currentClientInstance; lastCaptureMap=map; lastCaptureArrival=store.isClientArrived;
         lastCaptureContext=operationContext.Generation;
         captureWake=false; nextCapture=now+0.25;
-        // Invisible passive simulation (for example a cooling vessel inside
-        // a crate) can coalesce. Visible machinery and customer interactions
-        // retain the usual cadence, including the legacy extension poll.
+        // Fallback for small stores and the port.
         nextIdleCapture=now+(liveCapture ? 0.25 : 1.6);
         JObject snapshot;
         ShopView shopView; byte[] shopBytes;
@@ -370,8 +399,15 @@ internal sealed partial class NativeWorld
         bool preferPages=pagedCheckpoint;
         var completeCaptureBasis=borrowCapturedRecords && basis==null ? authorityBasis : null;
         encodingUsesBasis=basis!=null || completeCaptureBasis!=null;
-        encoding=CoopBackgroundWork.Start(decodeLifetime.Token,
-            cancellation=>EncodeSnapshot(snapshot,fields,cancellation,basis,baseRevision,auditBasis,preferPages,completeCaptureBasis));
+        Func<CancellationToken,EncodedSnapshot> encodeSnapshot=
+            cancellation=>EncodeSnapshot(snapshot,fields,cancellation,basis,baseRevision,auditBasis,preferPages,completeCaptureBasis);
+        // On a contended CPU even queuing a worker can cost most of a frame.
+        // Separate the frozen passive snapshot from its launch by one tick.
+        // Actions, checkpoint repairs and live views still go now.
+        if(((passive && !changed) || entering) && !busy && basis!=null && comparison==null &&
+            fields.CapturedItemRows>=64 && !captureWake)
+            pendingPassivePack=encodeSnapshot;
+        else encoding=CoopBackgroundWork.Start(decodeLifetime.Token,encodeSnapshot);
     }
     private void RecoverHostSynchronization(ReplicaLink connection,NativeSyncFailure phase,Exception error,bool usedBasis)
     {
@@ -639,7 +675,7 @@ internal sealed partial class NativeWorld
         var roots = CapturePhysicalInventory(fields);
         var customerMotion=CaptureCustomerMotion();
         using(EnterPartnerOperation())
-            if(client!=null) client["itemQueries"]=CaptureClientItemQueries(blueprint);
+            if(client!=null) client["itemQueries"]=CaptureClientItemQueries(blueprint,fields);
         tradeToken=TradeToken();
         var snapshot=new JObject { ["schema"]=WorldSchema,["roots"]=roots };
         snapshot["customerMotion"]=customerMotion;
@@ -705,10 +741,12 @@ internal sealed partial class NativeWorld
         // A full baseline still validates the complete physical ownership graph.
         // Routine publications retain unchanged subgraphs without walking them.
         bool fullCheckpoint = !borrowCapturedRecords || link.Revision - authorityBaseRevision >= 96;
+        bool wasDense=denseTooltips;
         denseTooltips=(fullCheckpoint && HasActorProjection ? CaptureOwnershipGraph().PlacedItemCount : model.Objects.Count)>=DenseTooltipThreshold;
         // Pace background descriptions even in a small Android shop. The
         // partner's currently hovered description stays live.
         denseTooltips |= NativePlatform.IsAuditedAndroidRuntime;
+        if(wasDense!=denseTooltips) ResetStockAudit();
         useNativeAbilityGuards=denseTooltips && ReplicaItemAbility.NativeReturnContractUnmodified();
         var roots=new JArray(); model.Seen.Clear();
         using(model.Enter(fields))
@@ -719,7 +757,13 @@ internal sealed partial class NativeWorld
                 captureTooltipKey=binding.Key;
                 uint rootId=model.Id(inventory); model.Objects[rootId]=inventory; model.Seen.Add(rootId);
                 var items=new JArray();
-                foreach(var item in inventory.childItems.ToArray())
+                // Rev5 native grids and slots already return independent lists.
+                // Keep a defensive copy for third-party inventory implementations.
+                var children=inventory.childItems;
+                var type=inventory.GetType();
+                if(type!=typeof(GameGridInventory) && type!=typeof(GameGridScrollableInventory) &&
+                    type!=typeof(GameSlotInventory)) children=new List<GameItem>(children);
+                foreach(var item in children)
                 {
                     using var itemTiming=NativePerformance.Measure("host.capture_item");
                     if(item==null || item.unitCount<=0) continue;
@@ -902,9 +946,14 @@ internal sealed partial class NativeWorld
     private void PrepareCaptureTooltips(GameItem value)
     {
         ObserveCapturedItem(value);
-        var name=(value.identifier,value.name);
-        if(!capturedItemNames.TryGetValue(value,out var known) || known!=name)
-        { capturedItemNames[value]=name; refreshItemNames=true; }
+        // Full captures refresh the display table directly. They never sweep
+        // incremental roots, so retaining their GameItem references leaks stock.
+        if(!FullCaptureRequested)
+        {
+            var name=(value.identifier,value.name);
+            if(!capturedItemNames.TryGetValue(value,out var known) || known!=name)
+            { capturedItemNames[value]=name; refreshItemNames=true; }
+        }
         if(value is not GameItemElement item || captureTooltips.ContainsKey(item)) return;
         var ticket=new TooltipTicket(item,captureRoot,captureTooltipKey);
         captureTooltips.Add(item,denseTooltips ? ReadDenseTooltip(ticket) : ReadTooltipForCapture(item));

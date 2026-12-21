@@ -48,6 +48,10 @@ internal sealed class NativeDeferredFields
         internal byte[] Bytes;
         internal string[] Strings;
         internal Block TagBasis;
+        // One-based insertion point in a partly materialized machine node.
+        // Children and entity metadata stay attached to the graph.
+        internal int LayoutAt;
+        internal List<(uint Id,int Mask)> BuyerRows;
         internal bool InheritsRow(int row) => TagBasis!=null && row<TagBasis.Keys.Length &&
             Keys[row]==TagBasis.Keys[row] && TagRows[row].SameValues(in TagBasis.TagRows[row]);
     }
@@ -58,6 +62,64 @@ internal sealed class NativeDeferredFields
     private int values;
     private bool sealedCapture;
     private int consumed;
+    // Only primitive results cross threads. All vanilla and modded callbacks
+    // still execute on the host thread under the partner actor scope.
+    // Published lists can still be in use by an encoder. Compare freshly
+    // computed rows, never mutate a list belonging to an earlier capture.
+    internal struct ClientRows
+    {
+        private readonly List<(uint Id,int Mask)> previous;
+        private List<(uint Id,int Mask)> next;
+        private int count;
+        internal ClientRows(List<(uint Id,int Mask)> previous)
+        { this.previous=previous; next=null; count=0; }
+
+        internal void Add(uint id,int mask)
+        {
+            if(next==null && previous!=null && count<previous.Count && previous[count]==(id,mask))
+            { count++; return; }
+            if(next==null) CopyPrefix();
+            next.Add((id,mask));
+            count++;
+        }
+
+        private void CopyPrefix()
+        {
+            next=new List<(uint,int)>(previous?.Count ?? 64);
+            for(int i=0;i<count;i++) next.Add(previous[i]);
+        }
+
+        internal List<(uint Id,int Mask)> Finish()
+        {
+            if(next==null && previous?.Count==count) return previous;
+            if(next==null) CopyPrefix();
+            return next;
+        }
+    }
+
+    private List<(uint Id,int Mask)> queryRows;
+    private JArray queryTarget;
+    internal JObject StageClientQueries(bool preference,List<(uint Id,int Mask)> rows)
+    {
+        if(sealedCapture || queryTarget!=null || rows==null) throw new InvalidOperationException("Invalid client query capture");
+        queryRows=rows;
+        queryTarget=new JArray();
+        return new JObject { ["preference"]=preference,["items"]=queryTarget };
+    }
+    // Capture a consecutive run of properties without allocating a JSON
+    // property and value for each. Null here denotes a typed string only.
+    internal void StageLayout(JObject target,string[] names,object[] scalars)
+    {
+        RequireCaptureThread();
+        if(sealedCapture || !WorkerItems || names.Length!=scalars.Length || names.Length>RemainingValues)
+            throw new InvalidOperationException("Invalid native layout fields");
+        foreach(var value in scalars)
+            if(value is not (null or string or int or uint or bool or float or double))
+                throw new InvalidOperationException("Unsupported native layout value");
+        blocks.Add(new Block { Target=target,Names=names,Values=scalars,LayoutAt=target.Count+1 });
+        values+=names.Length;
+    }
+
     private JObject proofTarget,upgradeRows;
     private int proofCash,proofFavor;
     private string proofOracle;
@@ -564,6 +626,13 @@ internal sealed class NativeDeferredFields
         try
         {
             AssembleItems(cancellation);
+            if(queryRows!=null)
+            {
+                if(queryTarget.Count!=0 || !ReferenceEquals(queryTarget.Root,root))
+                    throw new InvalidOperationException("Client query target detached");
+                foreach(var row in queryRows) queryTarget.Add(new JArray(row.Id,row.Mask));
+                queryRows=null;
+            }
             cancellation.ThrowIfCancellationRequested();
             if(proofTarget!=null)
             {
@@ -575,6 +644,19 @@ internal sealed class NativeDeferredFields
             {
                 if(!ReferenceEquals(block.Target.Root,root))
                     throw new InvalidOperationException("Deferred field destination left its captured graph");
+                if(block.LayoutAt!=0)
+                {
+                    var layout=(JObject)block.Target;
+                    var cursor=layout.First;
+                    for(int i=1;i<block.LayoutAt;i++) cursor=cursor.Next;
+                    for(int i=0;i<block.Values.Length;i++)
+                    {
+                        var value=block.Values[i];
+                        var pair=new JProperty(block.Names[i],value==null ? new JValue((string)null) : NativeSnapshotCodec.Scalar(value));
+                        if(cursor==null) layout.Add(pair); else cursor.AddBeforeSelf(pair);
+                    }
+                    continue;
+                }
                 if(block.Target.Count!=0) throw new InvalidOperationException("Deferred field destination was modified");
                 if(block.Bytes!=null)
                 {
@@ -644,12 +726,22 @@ internal sealed class NativeDeferredFields
         try
         {
             checkpoint=null; referenced=0;
+            if(queryRows!=null)
+            {
+                if(queryTarget.Count!=0 || !ReferenceEquals(queryTarget.Root,root))
+                    throw new InvalidOperationException("Client query target detached");
+                // This list is immutable after Finish. Encode the original
+                // array-of-pairs directly, even on the customer's first tick.
+                blocks.Add(new Block { Target=queryTarget,BuyerRows=queryRows });
+                queryRows=null;
+            }
             cancellation.ThrowIfCancellationRequested();
             var lookup=new Dictionary<JToken,Block>(ReferenceComparer.Instance);
             foreach(var block in blocks)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if(block.Target.Count!=0) throw new InvalidOperationException("Deferred field destination was modified");
+                if(block.LayoutAt==0 ? block.Target.Count!=0 : block.Target.Count<block.LayoutAt)
+                    throw new InvalidOperationException("Deferred field destination was modified");
                 lookup.Add(block.Target,block);
             }
             int itemCount=0;
@@ -703,15 +795,27 @@ internal sealed class NativeDeferredFields
             foreach(var record in borrowedRecords) ConfirmedRecords.Add(record.Value);
             // Nested records have independent capture stamps. A changed outer
             // machine/container must not force recapturing all its siblings.
+            // Child rows precede parents. Once an entire child matches the
+            // immutable baseline, compare that exact pair by identity when
+            // walking its parent. This map is local to validation, never sent
+            // to the encoder. A moved child still compares against its new slot.
+            var compared=inlineBorrowed;
             if(basis!=null)
                 foreach(var row in itemRows)
                 {
                     uint id=(uint)row.Target["entity"];
                     if(ConfirmedRecords.Contains(id) || row.Target.Count==1) continue;
-                    if(basis.MatchesRecord(id,row.Target,lookup,inlineBorrowed,out bool matchesTopLevel))
+                    if(basis.MatchesRecord(id,row.Target,lookup,compared,out bool matchesTopLevel))
                     {
                         ConfirmedRecords.Add(id);
                         if(incremental && matchesTopLevel) (verified??=new HashSet<JToken>(lookup.Comparer)).Add(row.Target);
+                        else if(!matchesTopLevel)
+                        {
+                            if(ReferenceEquals(compared,inlineBorrowed))
+                                compared=inlineBorrowed==null ? new Dictionary<JObject,JObject>() :
+                                    new Dictionary<JObject,JObject>(inlineBorrowed);
+                            compared.Add(row.Target,basis.FrozenRecord(id));
+                        }
                     }
                     else if(AuditedRecords.Contains(id)) UntrackedRecords.Add(id);
                 }
@@ -739,7 +843,7 @@ internal sealed class NativeDeferredFields
                     if(auditBasis!=null) RestoreBorrowed();
                 }
                 byte[] expected=auditBasis==null ? null : NativeSnapshotBinary.Pack(root,cancellation,lookup);
-                var reused=basis.ReferenceUnchanged(root,lookup,cancellation,verified,inlineBorrowed);
+                var reused=basis.ReferenceUnchanged(root,lookup,cancellation,verified,compared);
                 if(reused.Count>0)
                 {
                     bool published=false;

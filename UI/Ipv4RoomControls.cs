@@ -65,9 +65,10 @@ internal sealed class Ipv4RoomControls
     internal void RememberSuccessfulHost(IPEndPoint endpoint)
     {
         if (endpoint == null || endpoint.Address.ToString() != Address?.Trim()) return;
-        string value = endpoint.Address.ToString();
-        if (!string.IsNullOrWhiteSpace(Port)) value += ":" + endpoint.Port.ToString(CultureInfo.InvariantCulture);
-        CoopSettings.RememberIpv4Host(value);
+        if (endpoint.Port <= 0) return;
+        string boundPort = endpoint.Port.ToString(CultureInfo.InvariantCulture);
+        CoopSettings.RememberIpv4Host(endpoint.Address + ":" + boundPort);
+        if (Port != boundPort) port.SetString(boundPort);
     }
 
     internal void Refresh(bool showHost, bool showMapping, IPEndPoint endpoint)

@@ -12,12 +12,19 @@ internal static class CoopSettings
     private static ConfigEntry<bool> syncNotices;
     private static ConfigEntry<bool> independentTravel;
     private static ConfigEntry<string> ipv4Host;
+    private static ConfigEntry<bool> keepAwake, joinAlert, resumeCheck;
     private static string Loc(string key)=>ModHelper.GetLocalized("probably_coop",key);
 
     internal static void Register()
     {
         if(syncNotices!=null) return;
         var config=ModConfig.For("probably_coop");
+        if (NativePlatform.IsAndroid)
+        {
+            keepAwake = config.Define("mobile_awake",true,"Co-op",()=>Loc("mobile_awake"),()=>Loc("mobile_awake_help"));
+            joinAlert = config.Define("mobile_join_alert",true,"Co-op",()=>Loc("mobile_alert"),()=>Loc("mobile_alert_help"));
+            resumeCheck = config.Define("mobile_resume_check",true,"Co-op",()=>Loc("mobile_check"),()=>Loc("mobile_check_help"));
+        }
         syncNotices=config.Define("show_sync_notices",false,"Co-op",()=>Loc("settings_sync_notices"),
             ()=>Loc("settings_sync_notices_help"));
         pingBinding=config.DefineEnum("item_ping_binding",PingBinding.MiddleMouse,"Co-op",()=>Loc("settings_ping_binding"),
@@ -30,6 +37,9 @@ internal static class CoopSettings
             tooltip:()=>Loc("settings_ipv4_host_help"));
     }
 
+    internal static bool KeepAwake => keepAwake?.Value ?? true;
+    internal static bool ShowJoinAlert => joinAlert?.Value ?? true;
+    internal static bool CheckOnResume => resumeCheck?.Value ?? true;
     internal static bool ShowSyncNotices => syncNotices?.Value==true;
     internal static bool IndependentTravel => independentTravel?.Value==true;
     internal static string LastIpv4Host => ipv4Host?.Value ?? "";

@@ -283,7 +283,10 @@ internal static partial class NativeMirrorProbe
             types=fields?.CaptureStrings(item.itemTypes) ?? JArray.FromObject(item.itemTypes,Serializer);
         }
         using(NativePerformance.Detailed ? NativePerformance.Measure("host.item_features") : default)
-            features=new JArray(item.itemFeatures.Select(feature=>Feature(feature,Context,true)));
+            {
+            features=new JArray();
+            foreach(var feature in item.itemFeatures) features.Add(Feature(feature,Context,true));
+        }
         // Inclusive: nested inventories recursively capture their own items.
         using(NativePerformance.Detailed ? NativePerformance.Measure("host.item_windows") : default)
         { content=CaptureWindow(item.contentWindow); examine=CaptureWindow(item.examineWindow); }
@@ -303,12 +306,54 @@ internal static partial class NativeMirrorProbe
     internal static JObject CaptureValues(GameItem item) => new JObject {
         ["fields"] = FieldData(item, ItemFields), ["state"] = Tags(item.state), ["modified"] = Tags(item.modifiedState)
     };
+    // Enumerate the native snapshot once, in its original order. This still
+    // invokes the active item hook for every child, including modded items.
+    private static JArray CaptureChildren(GameInventory inventory)
+    {
+        var items=new JArray();
+        foreach(var child in inventory.childItems) items.Add(Capture(child));
+        return items;
+    }
+    private static JArray CaptureOrder(MachineryPanelRow row)
+    {
+        var order=new JArray();
+        if(ControlFields.RowDisplayOrder.GetValue(row) is int[] indices)
+            foreach(int index in indices) order.Add(index);
+        return order;
+    }
+    // Only coalesce adjacent scalar properties. Child layouts still run in
+    // native order, including every third-party inventory and control hook.
+    private static readonly string[] WindowKeys={"w","h","move","style","title","xp","yp"};
+    private static readonly string[] SlotKeys={"w","h","steal","down","machinery"};
+    private static readonly string[] PanelKeys={"requestedW","requestedH","minW","hidden"};
+    private static readonly string[] TextKeys={"kind","text","fill","size","style","align","minHeight"};
+    private static readonly string[] StackKeys={"kind","vertical","gap","align","mainAlign"};
+    private static readonly string[] IntakeKeys={"kind","vents","style"};
+    private static void LayoutFields(JObject target,string[] keys,params object[] values)
+    {
+        if(Context?.Deferred is { WorkerItems:true } fields)
+            fields.StageLayout(target,keys,values);
+        else
+            for(int i=0;i<keys.Length;i++)
+                target.Add(keys[i],values[i]==null ? new JValue((string)null) : NativeSnapshotCodec.Scalar(values[i]));
+    }
+    private static List<ItemSpriteModifier> ReplicaGunLayers(GameItem child, GameInventory inventory,
+        SlotMarker slot, GridShape shape, TagSystem state, GameItem parent)
+    {
+        var placement=GunModPlacements.Find(parent,child);
+        if(placement==null) return null;
+        var layers=new List<ItemSpriteModifier>();
+        GunModPlacements.AddSprite(placement,layers);
+        return layers;
+    }
     private static JObject CaptureWindow(PixelWindow window)
     {
         if (window == null) return null;
-        return Annotate(window, new JObject { ["w"] = window.widthPixels, ["h"] = window.heightPixels,
-            ["move"] = window.canMove, ["style"] = (int)window.style, ["title"] = window.titleString,
-            ["xp"] = window.xPadding, ["yp"] = window.yPadding, ["element"] = CaptureElement(window.childElement) });
+        var data=new JObject();
+        LayoutFields(data,WindowKeys,window.widthPixels,window.heightPixels,window.canMove,
+            (int)window.style,window.titleString,window.xPadding,window.yPadding);
+        data["element"]=CaptureElement(window.childElement);
+        return Annotate(window,data);
     }
     private static PixelWindow ReadWindow(JObject data)
     {
@@ -350,48 +395,55 @@ internal static partial class NativeMirrorProbe
                 data=new JObject { ["kind"]="scrollGrid",["fields"]=FieldData(scroll,InventoryFields),
                     ["w"]=scroll.width,["h"]=scroll.height,["displayH"]=scroll.heightPixels,
                     ["stack"]=scroll.alwaysStack,["overflow"]=(float)ControlFields.ScrollOverflow.GetValue(scroll),
-                    ["items"]=new JArray(scroll.childItems.Select(Capture)) }; break;
+                    ["items"]=CaptureChildren(scroll) }; break;
             case GameGridInventory grid:
                 data = new JObject { ["kind"] = "grid", ["fields"] = FieldData(grid, InventoryFields),
-                    ["shape"] = Shape(grid.inventoryShape), ["items"] = new JArray(grid.childItems.Select(Capture)),
-                    ["machinery"] = grid.isMachineryStyle }; break;
+                    ["shape"] = Shape(grid.inventoryShape), ["items"] = CaptureChildren(grid),
+                    ["machinery"] = grid.isMachineryStyle };
+                if(grid.renderDynamicBackground) data["dynamicBackground"]=true;
+                break;
             case GameSlotInventory slot:
                 var slotImage = (TreeNodeRender)ControlFields.SlotBackgroundImage.GetValue(slot);
-                data = new JObject { ["kind"] = "slot", ["fields"] = FieldData(slot, InventoryFields),
-                    ["w"] = (int)ControlFields.SlotWidth.GetValue(slot),
-                    ["h"] = (int)ControlFields.SlotHeight.GetValue(slot),
-                    ["steal"] = slot.stealUI, ["down"] = slot.isUIDown, ["machinery"] = slot.isMachineryStyle,
-                    ["image"] = SpriteKey(slotImage?.image.sprite),
-                    ["color"] = slotImage == null ? null : new JArray(slotImage.image.color.r, slotImage.image.color.g, slotImage.image.color.b, slotImage.image.color.a),
-                    ["transparency"] = slot.transparency, ["hidden"] = slot.isHidden,
-                    ["items"] = new JArray(slot.childItems.Select(Capture)) }; break;
+                data = new JObject { ["kind"]="slot",["fields"]=FieldData(slot,InventoryFields) };
+                LayoutFields(data,SlotKeys,(int)ControlFields.SlotWidth.GetValue(slot),
+                    (int)ControlFields.SlotHeight.GetValue(slot),slot.stealUI,slot.isUIDown,slot.isMachineryStyle);
+                data["image"]=SpriteKey(slotImage?.image.sprite);
+                if(slotImage==null) data["color"]=null;
+                else
+                {
+                    var color=slotImage.image.color;
+                    data["color"]=new JArray(color.r,color.g,color.b,color.a);
+                }
+                data["transparency"]=slot.transparency; data["hidden"]=slot.isHidden;
+                data["items"]=CaptureChildren(slot); break;
             case MachineryPanelRow row:
                 data = new JObject { ["kind"] = "row", ["columns"] = row.columns,
-                    ["order"] = JToken.FromObject((int[])ControlFields.RowDisplayOrder.GetValue(row) ?? Array.Empty<int>()),
+                    ["order"] = CaptureOrder(row),
                     ["priority"] = row.searchUsingPriority, ["panels"] = new JArray(row.Panels.Select(CaptureElement)) }; break;
             case MachineryPanel panel:
-                data = new JObject { ["kind"] = "panel", ["role"] = panel.role, ["label"] = CaptureElement(panel.label),
-                    ["requestedW"] = (int)ControlFields.PanelRequestedWidth.GetValue(panel),
-                    ["requestedH"] = (int)ControlFields.PanelRequestedHeight.GetValue(panel),
-                    ["minW"] = (int)ControlFields.PanelMinWidth.GetValue(panel),
-                    ["hidden"] = panel.isHidden, ["content"] = CaptureElement(panel.content) }; break;
+                data=new JObject { ["kind"]="panel",["role"]=panel.role,["label"]=CaptureElement(panel.label) };
+                LayoutFields(data,PanelKeys,(int)ControlFields.PanelRequestedWidth.GetValue(panel),
+                    (int)ControlFields.PanelRequestedHeight.GetValue(panel),(int)ControlFields.PanelMinWidth.GetValue(panel),panel.isHidden);
+                data["content"]=CaptureElement(panel.content); break;
             case MachineryText text:
                 var textNode = (TreeNodeRender)ControlFields.TextNode.GetValue(text);
-                data = new JObject { ["kind"] = "text", ["text"] = text.GetText(), ["fill"] = text.fillWidth,
-                    ["size"] = textNode.text.fontSize, ["style"] = (int)textNode.text.fontStyle,
-                    ["align"] = (int)textNode.text.horizontalAlignment,
-                    ["minHeight"] = (int)ControlFields.TextMinHeight.GetValue(text) }; break;
+                data=new JObject();
+                LayoutFields(data,TextKeys,"text",text.GetText(),text.fillWidth,textNode.text.fontSize,
+                    (int)textNode.text.fontStyle,(int)textNode.text.horizontalAlignment,(int)ControlFields.TextMinHeight.GetValue(text));
+                break;
             case MachineryIntake intake:
-                data = new JObject { ["kind"] = "intake", ["vents"] = intake.vents,
-                    ["style"] = (bool)ControlFields.IntakeStyleInventories.GetValue(intake),
-                    ["content"] = CaptureElement(intake.content) }; break;
+                data=new JObject();
+                LayoutFields(data,IntakeKeys,"intake",intake.vents,(bool)ControlFields.IntakeStyleInventories.GetValue(intake));
+                data["content"]=CaptureElement(intake.content); break;
             case MachineryRadioList radios:
                 data = new JObject { ["kind"] = "radio", ["selected"] = radios.selected,
                     ["options"] = new JArray(radios.group.buttons.Select(CaptureRadioOption)) }; break;
             case MachineryStack stack:
-                data = new JObject { ["kind"] = "stack", ["vertical"] = stack.vertical, ["gap"] = stack.gap,
-                    ["align"] = (int)stack.align, ["mainAlign"] = (int)stack.mainAlign,
-                    ["children"] = new JArray(stack.elements.Select(CaptureElement)) }; break;
+                data=new JObject();
+                LayoutFields(data,StackKeys,"stack",stack.vertical,stack.gap,(int)stack.align,(int)stack.mainAlign);
+                var elements=new JArray();
+                foreach(var child in stack.elements) elements.Add(CaptureElement(child));
+                data["children"]=elements; break;
             case MachineryButton button:
                 data = new JObject { ["kind"] = "button", ["text"] = button.text, ["description"] = button.description,
                     ["audio"] = button.onClickAudio,
@@ -484,7 +536,12 @@ internal static partial class NativeMirrorProbe
                 ApplyFields(grid, InventoryFields, (JObject)data["fields"]);
                 ApplyInventoryState(grid,(JObject)data["inventoryState"]);
                 AccessTools.Property(typeof(GameGridInventory), nameof(GameGridInventory.inventoryShape)).SetValue(grid, shape);
+                bool dynamicCells=(bool?)data["dynamicBackground"]==true;
+                bool refreshCells=grid.renderDynamicBackground!=dynamicCells;
+                grid.renderDynamicBackground=dynamicCells;
                 if ((bool)data["machinery"]) grid.SetMachineryStyle();
+                if(refreshCells || dynamicCells && PropertyChanged(data,"shape"))
+                    grid.ForceRecomputeDynamicBackground();
                 var gridChildren=new List<GameItem>();
                 foreach (JObject itemData in (JArray)data["items"])
                 {
@@ -492,7 +549,7 @@ internal static partial class NativeMirrorProbe
                 }
                 foreach(var child in grid.childItems.ToArray()) if(!gridChildren.Contains(child)) DetachReplica(child);
                 NativeWorld.OrderReplicaInventory(grid,gridChildren);
-                if(PropertyChanged(data,"shape") || PropertyChanged(data,"machinery"))
+                if(refreshCells || PropertyChanged(data,"shape") || PropertyChanged(data,"machinery"))
                 {
                     NativeReplicaGraph.Validate(grid);
                     NativeReplicaGraph.NotifySizeChanged(grid);
@@ -709,6 +766,10 @@ internal static partial class NativeMirrorProbe
         {
             item.itemFeatures=((JArray)data["features"]).Cast<JObject>().Select(ReadFeature).ToList();
         }
+        // Restore only the visual placement, never the host's fit or stat callbacks.
+        if((fieldsChanged || stateChanged) && item.IsTag("WEAPON_MOD_TAG") &&
+            item.parentItemSpriteModifierForItemFunc==null)
+            item.parentItemSpriteModifierForItemFunc=ReplicaGunLayers;
         if(modifiersChanged)
         {
             var modifiers=ReadSpriteModifiers(data["spriteModifiers"] as JArray);
@@ -725,6 +786,8 @@ internal static partial class NativeMirrorProbe
             var examine=ReadWindow(data["examine"] as JObject);
             if(!ReferenceEquals(item.examineWindow,examine)) item.SetExamineWindow(examine);
         }
+        if((stateChanged || PropertyChanged(data,"content")) && NativeContainerAccess.Ruin(item))
+            NativeContainerAccess.RestoreRuin(item);
         if(NativeGuest.Active && item.contentWindow!=null && NativeContainerAccess.IsSealed(item))
             NativeContainerAccess.HideContents(item);
         // The original sprite resolver and local rendering mods can read tags.

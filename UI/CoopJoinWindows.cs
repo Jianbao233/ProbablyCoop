@@ -21,7 +21,7 @@ internal sealed partial class CoopPanel
     private static readonly Color TerminalInk = new Color32(197, 222, 219, 255);
     private static readonly Color ReviewWarning = new Color32(244, 205, 146, 255);
     private readonly Queue<string> connectionLog = new Queue<string>();
-    private CustomUIWindow diagnosticsWindow, reviewWindow;
+    private CustomUIWindow diagnosticsWindow, reviewWindow, sakuraGuide;
     private CustomUIElement diagnosticSummary, confirmReview;
     private RectTransform reviewConfirmation, mutationRecoveryConfirmation, forcedDayConfirmation;
     private NativeShop.MutationFault pendingMutationRecovery;
@@ -39,6 +39,44 @@ internal sealed partial class CoopPanel
     private string JoinWindowLayer => inMenu ? "menu" : "overlay";
     private static string JoinText(string key, params object[] values) => ModHelper.GetLocalized("probably_coop", key, values);
 
+    private void OpenSakuraGuide()
+    {
+        if (sakuraGuide?.IsAlive != true)
+        {
+            var builder = CustomUIManager.Window("probably_coop_sakura", Loc("sakura_title"), JoinWindowLayer)
+                .SetSize(1000, 600).Center().SetDraggable(true).SetCloseOnEscape();
+            builder.BeginScrollFlexible(135);
+            var scroll = builder.CurrentContainer.GetComponentInParent<ScrollRect>();
+            if (scroll != null)
+            {
+                scroll.horizontal = false;
+                scroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
+            }
+            builder.BeginColumn(10);
+            GuideSection("host", new Color32(53, 46, 63, 255));
+            GuideSection("tunnel", TerminalBackground);
+            GuideSection("guest", new Color32(42, 54, 61, 255));
+            builder.AddLabel(Loc("sakura_check"));
+            StyleLabel(builder.Last, TextAlignmentOptions.Left, ReviewWarning, inShop ? 23 : 20);
+            builder.End().End();
+            sakuraGuide = builder.Show();
+
+            void GuideSection(string role, Color color)
+            {
+                builder.BeginPanel(alignment: TextAnchor.UpperLeft, padding: 14, spacing: 6);
+                TintPanel(builder, color, ensureBackground: true);
+                builder.AddLabel(Loc("sakura_" + role));
+                StyleLabel(builder.Last, TextAlignmentOptions.Left, ReviewWarning, inShop ? 28 : 24);
+                builder.AddLabel(Loc("sakura_" + role + "_steps"));
+                StyleLabel(builder.Last, TextAlignmentOptions.Left, TerminalInk, inShop ? 25 : 21);
+                builder.End();
+            }
+        }
+        else sakuraGuide.Show();
+        FitJoinWindow(sakuraGuide, inShop ? 1220 : 1000, inShop ? 690 : 600);
+        sakuraGuide.BringToFront();
+    }
+
     private void OpenConnectionDetails()
     {
         if (diagnosticsWindow?.IsAlive != true)
@@ -50,10 +88,23 @@ internal sealed partial class CoopPanel
                     pendingForcedDay = null;
                     RestoreReviewPosition();
                 });
+            if(inShop && !CompactShop)
+            {
+                builder.BeginRow(16);
+                builder.CurrentContainer.gameObject.AddComponent<LayoutElement>().flexibleHeight=1;
+                builder.BeginPanel(width:420,padding:16,spacing:18);
+                TintPanel(builder,new Color32(47,41,59,255),true);
+                builder.AddHeader(Loc("terminal_title"));
+            }
             builder.AddLabel("", "connection_summary");
             diagnosticSummary = builder.Last;
             diagnosticSummary.text.richText = false;
             StyleLabel(diagnosticSummary, TextAlignmentOptions.Left, TerminalInk, inShop ? 25 : 21);
+            if(inShop && !CompactShop)
+            {
+                ShopButton(builder,"sakura_guide",OpenSakuraGuide);
+                builder.End();
+            }
             builder.BeginPanel(padding: 12, spacing: 8);
             TintPanel(builder, TerminalBackground, ensureBackground: true);
             builder.BeginScrollFlexible(125);
@@ -63,6 +114,7 @@ internal sealed partial class CoopPanel
             terminalDetails.text.richText = true;
             StyleLabel(terminalDetails, TextAlignmentOptions.TopLeft, TerminalInk, inShop ? 23 : 19);
             builder.End().End();
+            if(inShop && !CompactShop) builder.End();
             builder.BeginPanel(padding: 12, spacing: 8);
             TintPanel(builder, new Color32(58, 44, 49, 255));
             mutationRecoveryConfirmation = builder.CurrentContainer;
@@ -90,12 +142,16 @@ internal sealed partial class CoopPanel
             builder.AddButton(Loc("force_day"), () => SetForcedDayPrompt(true), "force_day"); forceDay = builder.Last;
             builder.AddButton(Loc("day_recovery_exit"), RecoverDay, "recover_day"); recoverDay = builder.Last;
             builder.AddButton(Loc("diag_copy"), CopyConnectionDetails, "copy_issue"); copyIssue = builder.Last;
+            if(inShop) GrowShopControl(copyIssue,24,48);
             builder.End();
             diagnosticsWindow = builder.Show();
             if (inShop)
             {
                 var available = JoinViewport(diagnosticsWindow);
-                diagnosticsWindow.SetSize(Mathf.Min(1120, available.x - 56), Mathf.Min(610, available.y - 56));
+                float scale=CompactShop ? 0.90f : Mathf.Clamp(available.x/1710f,0.66f,1f);
+                diagnosticsWindow.Rect.localScale=new Vector3(scale,scale,1);
+                available/=scale;
+                diagnosticsWindow.SetSize(Mathf.Min(CompactShop ? 1220 : 1580, available.x - 56), Mathf.Min(780, available.y - 56));
             }
         }
         else diagnosticsWindow.Show();
@@ -142,7 +198,7 @@ internal sealed partial class CoopPanel
         recoverDay.SetText(Loc(mutationFault != null || dayShop?.HasVerifiedDayRecovery == true || canResumeStoppedRun
             ? "mutation_recovery_resume" : "day_recovery_exit"));
         copyIssue.SetText(Loc(issueCopied ? "diag_copied" : "diag_copy"));
-        FitJoinWindow(diagnosticsWindow, 780, 460);
+        if(!inShop) FitJoinWindow(diagnosticsWindow, 780, 460);
         if (diagnosticScroll != null && (opening || followTail))
         {
             Canvas.ForceUpdateCanvases();
@@ -555,6 +611,8 @@ internal sealed partial class CoopPanel
     private void CloseDiagnosticsWindows()
     {
         CloseModReview();
+        if (sakuraGuide?.IsAlive == true) sakuraGuide.Close();
+        sakuraGuide = null;
         if (diagnosticsWindow?.IsAlive == true) diagnosticsWindow.Close();
         diagnosticsWindow = null;
     }

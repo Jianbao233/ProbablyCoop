@@ -14,6 +14,9 @@ namespace ProbablyCoop;
 // and rich text; a separate expanded budget also counts every shared reference.
 internal static class NativeSnapshotBinary
 {
+    // One bounded scratch stream for all encoders. Concurrent or nested calls
+    // get their own stream. No published frame aliases this storage.
+    private static MemoryStream spareOutput;
     private const uint Magic=0x31425350; // PSB1, little endian
     private const int MaxNodes=500001,MaxDepth=64;
     private static readonly Encoding Utf8=new UTF8Encoding(false,true);
@@ -38,7 +41,29 @@ internal static class NativeSnapshotBinary
         IReadOnlyDictionary<JToken,NativeDeferredFields.Block> borrowedFields=null)
     {
         cancellation.ThrowIfCancellationRequested();
-        using var output=new MemoryStream();
+        var output=Interlocked.Exchange(ref spareOutput,null) ?? new MemoryStream();
+        try
+        {
+            return EncodeTo(output,data,cancellation,fields,out cost,references,borrowed,borrowedFields);
+        }
+        finally
+        {
+            if(output.Capacity<=256*1024)
+            {
+                Array.Clear(output.GetBuffer(),0,(int)output.Length);
+                output.SetLength(0);
+                output.Position=0;
+                if(Interlocked.CompareExchange(ref spareOutput,output,null)!=null) output.Dispose();
+            }
+            else output.Dispose();
+        }
+    }
+
+    private static byte[] EncodeTo(MemoryStream output,JObject data,CancellationToken cancellation,
+        IReadOnlyDictionary<JToken,NativeDeferredFields.Block> fields,out (int Nodes,int Bytes) cost,
+        IReadOnlyDictionary<JToken,int> references,Dictionary<JObject,JObject> borrowed,
+        IReadOnlyDictionary<JToken,NativeDeferredFields.Block> borrowedFields)
+    {
         using(var packed=new NativeSnapshotCodec.LimitedStream(output,NativeSnapshotCodec.MaxPackedBytes,cancellation))
         {
             using(var header=new BinaryWriter(packed,Utf8,true)) header.Write(Magic);
@@ -112,12 +137,19 @@ internal static class NativeSnapshotBinary
         internal Encoder(BinaryWriter writer,CancellationToken cancellation,IReadOnlyDictionary<JToken,int> references,
             IReadOnlyDictionary<JToken,NativeDeferredFields.Block> borrowedFields):base(cancellation)
         { this.writer=writer; this.references=references; this.borrowedFields=borrowedFields; }
+        private readonly byte[] textBuffer=new byte[1024];
         private void Text(string value)
         {
             if(strings.TryGetValue(value,out var old)) { Charge(4+old.Bytes); writer.Write(~old.Id); return; }
             int length=Utf8.GetByteCount(value); Charge(4+length);
             strings.Add(value,(strings.Count,length));
-            writer.Write(length); writer.Write(Utf8.GetBytes(value));
+            writer.Write(length);
+            if(length>textBuffer.Length) writer.Write(Utf8.GetBytes(value));
+            else
+            {
+                int count=Utf8.GetBytes(value,0,value.Length,textBuffer,0);
+                writer.Write(textBuffer,0,count);
+            }
         }
         internal void Write(JToken value,int depth,IReadOnlyDictionary<JToken,NativeDeferredFields.Block> fields,
             Dictionary<JObject,JObject> borrowed)
@@ -140,20 +172,47 @@ internal static class NativeSnapshotBinary
             switch(value.Type)
             {
                 case JTokenType.Object:
-                    if(fields!=null && fields.TryGetValue((JObject)value,out var block)) { Frozen(block,depth); break; }
-                    var obj=(JObject)value; Count(obj.Count,2); writer.Write((byte)Kind.Object); writer.Write(obj.Count);
-                    foreach(var p in obj.Properties()) { Node(depth+1); Text(p.Name); Write(p.Value,depth+1,fields,borrowed); }
+                    NativeDeferredFields.Block block=null;
+                    if(fields!=null && fields.TryGetValue(value,out block) && block.LayoutAt==0) { Frozen(block,depth); break; }
+                    var obj=(JObject)value;
+                    int properties=obj.Count+(block?.Names.Length ?? 0);
+                    Count(properties,2); writer.Write((byte)Kind.Object); writer.Write(properties);
+                    int before=block?.LayoutAt ?? 0;
+                    for(var node=obj.First;node!=null;node=node.Next)
+                    {
+                        if(block!=null && --before==0)
+                        {
+                            for(int i=0;i<block.Names.Length;i++)
+                            {
+                                Node(depth+1); Text(block.Names[i]); Node(depth+1);
+                                if(block.Values[i]==null) writer.Write((byte)Kind.NullString);
+                                else FrozenScalar(block.Values[i]);
+                            }
+                        }
+                        var p=(JProperty)node;
+                        Node(depth+1); Text(p.Name); Write(p.Value,depth+1,fields,borrowed);
+                    }
                     break;
                 case JTokenType.Array:
                     if(fields!=null && fields.TryGetValue(value,out var arrayBlock))
                     {
-                        if(arrayBlock.Bytes!=null) CellArray(arrayBlock.Bytes,depth);
+                        if(arrayBlock.BuyerRows!=null)
+                        {
+                            Count(arrayBlock.BuyerRows.Count); writer.Write((byte)Kind.Array); writer.Write(arrayBlock.BuyerRows.Count);
+                            foreach(var row in arrayBlock.BuyerRows)
+                            {
+                                Node(depth+1); Count(2); writer.Write((byte)Kind.Array); writer.Write(2);
+                                Node(depth+2); Charge(8); writer.Write((byte)Kind.Integer); writer.Write((long)row.Id);
+                                Node(depth+2); Charge(8); writer.Write((byte)Kind.Integer); writer.Write((long)row.Mask);
+                            }
+                        }
+                        else if(arrayBlock.Bytes!=null) CellArray(arrayBlock.Bytes,depth);
                         else if(arrayBlock.Strings!=null) StringArray(arrayBlock.Strings,depth);
                         else throw new InvalidDataException("Invalid frozen array block");
                         break;
                     }
                     var array=(JArray)value; Count(array.Count); writer.Write((byte)Kind.Array); writer.Write(array.Count);
-                    foreach(var item in array) Write(item,depth+1,fields,borrowed);
+                    for(var item=array.First;item!=null;item=item.Next) Write(item,depth+1,fields,borrowed);
                     break;
                 case JTokenType.Null: writer.Write((byte)Kind.Null); break;
                 case JTokenType.String:

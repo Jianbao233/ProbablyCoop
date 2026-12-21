@@ -128,7 +128,9 @@ internal sealed partial class NativeWorld
         {
             int value=(int)command["value"];
             if(tool.identifier!="magnifier" || !target.IsTag("APPRAISAL_ITEM") || value<0 ||
-                target.parentInventory!=EmporiumEntry.Instance.backInvinvElement || (string)command["trade"]!=TradeToken() ||
+                GeneralHelper.IsItemOwned(target) ||
+                (target.parentInventory!=EmporiumEntry.Instance.frontInvinvElement &&
+                 target.parentInventory!=EmporiumEntry.Instance.backInvinvElement) || (string)command["trade"]!=TradeToken() ||
                 PlayerStore.Instance.currentClientInstance?.GetClientBlueprint().clientIntent!=StoreClient.ClientIntent.APPRAISAL_SERVICE)
                 return (ushort)ShopResult.Unavailable;
             AppraisalServiceHelper.OnEstimate(target,value);

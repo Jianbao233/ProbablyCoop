@@ -38,7 +38,7 @@ internal sealed partial class NativeWorld
     private bool PrepareJoinCheckpoint(double now)
     {
         if (checkpointPreparationDone) return true;
-        if (!HasActorProjection || !NativeCaptureMutationHooks.Ready || NativePlatform.IsAndroid ||
+        if (!HasActorProjection || NativePlatform.IsAndroid || !NativeCaptureMutationHooks.Ready ||
             FullCaptureRequested || NativeCaptureComparison.Current != null || HasExternalCaptureWriters || HasOpaqueTooltipHooks())
         {
             checkpointPreparation = null;

@@ -502,7 +502,7 @@ internal static class NativeActorCheckpoint
         using (var reader = ES3Reader.Create(bytes, settings)) return ReadReceipt(reader);
     }
 
-    private static HashSet<int> ReadSharedIds(IEnumerable<KeyValuePair<string, string>> inventories,
+    internal static HashSet<int> ReadSharedIds(IEnumerable<KeyValuePair<string, string>> inventories,
         HashSet<int> expectedMaterializedItems = null)
     {
         var ids = new HashSet<int>();

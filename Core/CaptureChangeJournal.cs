@@ -20,7 +20,33 @@ internal sealed class CaptureChangeJournal<TKey> where TKey:class
         public int GetHashCode(object value)=>RuntimeHelpers.GetHashCode(value);
     }
     private readonly Dictionary<TKey,Entry> entries=new Dictionary<TKey,Entry>(References.Instance);
-    private readonly Dictionary<object,HashSet<TKey>> owners=new Dictionary<object,HashSet<TKey>>(References.Instance);
+    // Most tag objects belong to just one item. Allocate a set only for
+    // shared sources (including parent/child relationships).
+    private readonly struct Owners
+    {
+        private readonly TKey single;
+        private readonly HashSet<TKey> shared;
+        internal Owners(TKey owner) { single=owner; shared=null; }
+        private Owners(HashSet<TKey> set) { single=null; shared=set; }
+        internal Owners Add(TKey key)
+        {
+            if(shared==null) return new Owners(new HashSet<TKey>(References.Instance){single,key});
+            shared.Add(key);
+            return this;
+        }
+        internal bool RemoveAndEmpty(TKey key)
+        {
+            if(shared==null) return ReferenceEquals(single,key);
+            shared.Remove(key);
+            return shared.Count==0;
+        }
+        internal void AppendTo(List<TKey> target)
+        {
+            if(shared==null) target.Add(single);
+            else target.AddRange(shared);
+        }
+    }
+    private readonly Dictionary<object,Owners> owners=new Dictionary<object,Owners>(References.Instance);
     private readonly List<TKey> propagation=new List<TKey>();
     private ulong serial;
     internal int Count=>entries.Count;
@@ -35,22 +61,21 @@ internal sealed class CaptureChangeJournal<TKey> where TKey:class
     internal void Observe(TKey key,object source)
     {
         if(source==null) return;
-        Version(key);
-        if(!entries[key].Sources.Add(source)) return;
-        if(!owners.TryGetValue(source,out var list)) owners.Add(source,list=new HashSet<TKey>(References.Instance));
-        list.Add(key);
+        if(!entries.TryGetValue(key,out var entry)) entries.Add(key,entry=new Entry {Version=++serial});
+        if(!entry.Sources.Add(source)) return;
+        owners[source]=owners.TryGetValue(source,out var list) ? list.Add(key) : new Owners(key);
     }
     internal bool Changed(object source)
     {
         if(source==null || !owners.TryGetValue(source,out var list)) return false;
         ulong stamp=++serial;
-        propagation.AddRange(list);
+        list.AppendTo(propagation);
         for(int i=0;i<propagation.Count;i++)
         {
             var key=propagation[i]; var entry=entries[key];
             if(entry.Version==stamp) continue;
             entry.Version=stamp;
-            if(owners.TryGetValue(key,out var parents)) propagation.AddRange(parents);
+            if(owners.TryGetValue(key,out var parents)) parents.AppendTo(propagation);
         }
         propagation.Clear();
         return true;
@@ -60,9 +85,20 @@ internal sealed class CaptureChangeJournal<TKey> where TKey:class
     internal void Forget(TKey key)
     {
         if(!entries.TryGetValue(key,out var entry)) return;
-        foreach(var source in entry.Sources)
-            if(owners.TryGetValue(source,out var list)) { list.Remove(key); if(list.Count==0) owners.Remove(source); }
+        Detach(entry,key);
         entries.Remove(key);
+    }
+    private void Detach(Entry entry,TKey entryKey)
+    {
+        foreach(var source in entry.Sources)
+            if(owners.TryGetValue(source,out var list) && list.RemoveAndEmpty(entryKey)) owners.Remove(source);
+    }
+    internal void Recapture(TKey key)
+    {
+        if(!entries.TryGetValue(key,out var entry)) { Version(key); return; }
+        Detach(entry,key);
+        entry.Sources.Clear();
+        entry.Version=++serial;
     }
     internal void Clear() { entries.Clear(); owners.Clear(); propagation.Clear(); ++serial; }
 }

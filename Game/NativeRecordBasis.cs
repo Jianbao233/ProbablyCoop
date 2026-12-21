@@ -46,7 +46,7 @@ internal sealed class NativeRecordBasis
             if(fields.TryGetValue(source,out var block))
                 into.Add(target,new NativeDeferredFields.Block { Target=target,Names=block.Names,Values=block.Values,
                     Keys=block.Keys,TagRows=block.TagRows,TagColumns=block.TagColumns,Bytes=block.Bytes,
-                    Strings=block.Strings,TagBasis=block.TagBasis });
+                    Strings=block.Strings,TagBasis=block.TagBasis,LayoutAt=block.LayoutAt });
             foreach(var child in source.Children())
             {
                 if(child is JProperty property)
@@ -182,11 +182,11 @@ internal sealed class NativeRecordBasis
             return p.Name==((JProperty)original).Name && Equal(p.Value,((JProperty)original).Value,currentFields,borrowed);
         var container=(JContainer)current; var previous=(JContainer)original;
         if(container.Count!=previous.Count) return false;
-        if(container.Count==0)
+        if(container.Count==0 || container is JObject)
         {
             currentFields.TryGetValue(current,out var a);
             fields.TryGetValue(original,out var b);
-            return a==null ? b==null : b!=null && BlockEqual(a,b);
+            if(a==null ? b!=null : b==null || a.LayoutAt!=b.LayoutAt || !BlockEqual(a,b)) return false;
         }
         for(JToken next=current.First,prior=original.First;next!=null;next=next.Next,prior=prior.Next)
             if(!Equal(next,prior,currentFields,borrowed)) return false;

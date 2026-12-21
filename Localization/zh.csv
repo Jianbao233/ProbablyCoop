@@ -171,15 +171,15 @@ travel_unavailable,此版本的副机暂可前往垃圾倾倒场。
 day_peer_outside,合伙人还在外面，回店后才能日结。
 trade_current_offer,当前报价
 resume_run,继续合作档
-solo_import,从单人存档创建合作副本
-solo_import_button,导入单人档
-solo_import_hint,选择一个单人存档。副本使用新的存档槽，保留单人原档。
+solo_import,转换存档
+solo_import_button,转换存档
+solo_import_hint,创建独立副本，保留原档。两个存档的进度不会合并。
 solo_import_no_saves,没有可用于创建合作副本的单人存档。
 solo_import_row,{0} · 存档槽 {1} · 第 {2} 天 · 现金 {3:N0}
 solo_import_confirm,从存档槽 {0}（第 {1} 天，现金 {2:N0}）创建并打开合作副本？原单人存档会保留。
 solo_import_back,返回合伙店菜单
 solo_import_failed,无法从该单人存档创建合作副本。
-solo_import_failure_reason,无法创建合作副本：{0}
+solo_import_failure_reason,无法创建副本：{0}
 sync_extension_missing_guest,客机需要启用模组 {0}。
 sync_extension_missing_host,房主尚未启用客机所用的模组 {0}。
 sync_extension_mismatch,两端的模组 {0} 版本或联机配置不兼容。
@@ -413,4 +413,35 @@ opening_mod_missing_match,开局天赋或职业需要双方启用同一份 Mod�
 opening_save_missing_mod,请启用此合作档需要的 Mod 后重启游戏。缺少 {0}。
 sync_opening_mod_required,此合作档需要双方启用同一份 {0}。
 settings_ipv4_host,上次 IPv4 建房地址
-settings_ipv4_host_help,成功建房后自动保存到本机。可填本机 IPv4 或 IPv4:端口。仅填地址时自动分配端口；清空即可忘记。
+settings_ipv4_host_help,成功建房后记住本机地址和实际端口。端口占用时清空端口重新分配。清空此设置即可忘记。
+mobile_awake,联机时保持屏幕常亮
+mobile_awake_help,仅在联机房间处于前台时生效。退房或切到后台后恢复原设置。
+mobile_alert,突出显示入房申请
+mobile_alert_help,店内有人请求加入时显示快捷按钮。审批完成或申请失效后自动收起。
+mobile_check,返回游戏时检查连接
+mobile_check_help,从后台返回时立即检查当前连接，不会自动重开店铺或重复结算。
+mobile_review_join,有人申请加入 · 点击查看
+return_invite,复制一次性免审批重连码（5 分钟）
+return_invite_copied,已复制 · 仅私发给当前伙伴
+return_invite_help,持码人可免审批加入一次。5 分钟内有效，重新生成或暂停加入后作废。失效请用原房间码。
+sakura_guide,樱花映射教程
+sakura_title,樱花映射联机  /  SakuraFrp · UDP
+sakura_host,01   房主 · 在游戏里建房
+sakura_host_steps,展开 IPv4 建房。樱花客户端与游戏在同一台设备时填 127.0.0.1，固定端口例如 25565。分开运行时填房主的局域网 IPv4。
+sakura_tunnel,02   房主 · 在樱花启动 UDP 隧道
+sakura_tunnel_steps,本地地址和端口与游戏保持一致。启动后把完整房间码、节点公网 IPv4 和远程端口私发给伙伴。不要把节点地址填进建房栏。
+sakura_guest,03   伙伴 · 先贴房间码，再填映射
+sakura_guest_steps,在主菜单粘贴完整房间码。映射栏出现后，填节点公网 IPv4:远程端口（示例 203.0.113.8:34670），再点加入，等待房主同意。
+sakura_check,连不上？检查隧道是否为 UDP，并使用数字 IP，不能填域名。换房间码后要重新填映射。同一局域网直连请留空。
+shop_load,载入合作档
+shop_carry,随身物品
+convert_export,合作 → 单人 · 保留房主和店铺
+convert_import,单人 → 合作 · 创建新伙伴
+convert_none,没有已登记且日结完整的合作档。
+convert_confirm,将槽位 {0}（第 {1} 天，现金 {2:N0}）另存为单人档？双方随身物品转入店内空位。伙伴角色留在原档。请保留内容 Mod，外部文件需另行确认。
+convert_done,已创建单人副本（槽位 {0}）。返回主菜单，从原版读档列表进入。
+convert_changed,合作档已变化或需要恢复，请刷新后重试。
+convert_space,店内没有足够的空位放置 {0}。请先整理库存并日结。
+convert_ids,有单人模式无法安全接管的物品编号。请保留合作档。
+convert_block,仍有无法转为单人的合作状态（双职业、共享天赋、租金或扩展数据）。保留原档。详情 {0}
+convert_link,此 Mod 的数据仍绑定原存档，无法安全转换。{0}

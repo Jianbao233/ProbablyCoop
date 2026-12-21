@@ -169,7 +169,8 @@ internal sealed partial class NativeEffectCampaign
         {
             if (client.clientIntent == StoreClient.ClientIntent.APPRAISAL_SERVICE &&
                 inventory.TryFindAccessible(request.Item, NetSession.GuestPeer, out var offer) &&
-                offer.parentInventory == EmporiumEntry.Instance.backInvinvElement &&
+                (offer.parentInventory == EmporiumEntry.Instance.frontInvinvElement ||
+                 offer.parentInventory == EmporiumEntry.Instance.backInvinvElement) &&
                 offer.IsTag("APPRAISAL_ITEM") && !GeneralHelper.IsItemOwned(offer) && !TouchesHand(new[] { offer }))
                 AppraisalServiceHelper.OnEstimate(offer, request.Value);
             return;

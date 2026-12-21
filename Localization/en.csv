@@ -171,15 +171,15 @@ travel_unavailable,The guest can currently travel to the Dumping Grounds.
 day_peer_outside,Your partner must return before settling the day.
 trade_current_offer,Current offer
 resume_run,Resume co-op
-solo_import,Create a co-op copy from a solo save
-solo_import_button,Import a solo save
-solo_import_hint,Choose a solo save. Your copy uses a new slot and preserves the original.
+solo_import,Convert save
+solo_import_button,Convert save
+solo_import_hint,Create an independent copy. The original stays intact. Progress will not merge.
 solo_import_no_saves,No eligible solo saves were found.
 solo_import_row,{0} · Slot {1} · Day {2} · Cash {3:N0}
 solo_import_confirm,"Create and open a co-op copy of slot {0} (day {1}, cash {2:N0})? Your solo save will be preserved."
 solo_import_back,Back to co-op menu
 solo_import_failed,Couldn't create a co-op copy of this solo save.
-solo_import_failure_reason,Couldn't create a co-op copy: {0}
+solo_import_failure_reason,Could not create a copy. {0}
 sync_extension_missing_guest,Enable the required Mod on your client: {0}
 sync_extension_missing_host,The host is missing a Mod you enabled: {0}
 sync_extension_mismatch,The two clients have incompatible versions or settings for {0}.
@@ -413,4 +413,35 @@ opening_mod_missing_match,The starting perk or career needs the same enabled Mod
 opening_save_missing_mod,Enable the Mods this cooperative save needs and restart the game. Required Mods {0}
 sync_opening_mod_required,This save requires both players to enable the same package for {0}.
 settings_ipv4_host,Last IPv4 hosting address
-settings_ipv4_host_help,Hosting a room saves its address on this device. Enter a local IPv4 address or IPv4:port. An address alone uses an automatic port. Clear it to forget.
+settings_ipv4_host_help,A successful room remembers its local address and bound port. Clear a busy port to pick another automatically. Clear this setting to forget both.
+mobile_awake,Keep screen awake in co-op
+mobile_awake_help,Only while the room is in the foreground. Leaving the room or switching apps restores the previous timeout.
+mobile_alert,Highlight join requests
+mobile_alert_help,Show a shortcut in the shop until the request is handled or expires.
+mobile_check,Check connection on resume
+mobile_check_help,Check the current connection when returning to the game without reloading the shop or repeating settlement.
+mobile_review_join,Join request · Tap to review
+return_invite,Copy one-use auto-join code (5 min)
+return_invite_copied,Copied · Share only with your partner
+return_invite_help,Anyone with this code can rejoin once in 5 minutes. Replacing it or pausing joins cancels it. Use the normal room code if it expires.
+sakura_guide,SakuraFrp guide
+sakura_title,Play via SakuraFrp  /  UDP
+sakura_host,01   Host · Create an IPv4 room
+sakura_host_steps,Run SakuraFrp on the game device and use 127.0.0.1 with a fixed port such as 25565. If the tunnel runs on another device on your LAN use the host's LAN IPv4 instead.
+sakura_tunnel,02   Host · Start a UDP tunnel in SakuraFrp
+sakura_tunnel_steps,Match the local IP and port to the game. Send your partner the full room code plus the node's public IPv4 and remote port privately. Keep the public IP out of the host field.
+sakura_guest,03   Guest · Paste the room code first
+sakura_guest_steps,Paste the full code in the main menu. In the mapping field enter the public IPv4:remote port (example 203.0.113.8:34670). Select Join and wait for approval.
+sakura_check,Trouble joining? Use UDP and a numeric IPv4 address. Re-enter the mapping if the code changes. Leave it blank for direct LAN play.
+shop_load,Load co-op save
+shop_carry,Personal items
+convert_export,Co-op → Solo · Keep the host and shop
+convert_import,Solo → Co-op · Create a new partner
+convert_none,No registered co-op checkpoints ready for export.
+convert_confirm,Copy slot {0} (day {1}, cash {2:N0}) to solo? Carried items move to free shop spaces. The partner stays in the original. Keep content Mods enabled and check any external files.
+convert_done,Solo copy saved in slot {0}. Load it from the main menu.
+convert_changed,The save changed or needs recovery. Refresh and try again.
+convert_space,No safe spot for {0}. Make room and finish the day first.
+convert_ids,Some item IDs cannot safely transfer to solo. Keep playing the original.
+convert_block,Co-op data still requires a partner (career, perks, rent or extension). Original retained. {0}
+convert_link,This Mod still references the original save. Conversion stopped. {0}

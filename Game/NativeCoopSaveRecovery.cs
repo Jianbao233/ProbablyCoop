@@ -14,7 +14,7 @@ namespace ProbablyCoop;
 
 // Recovery is a menu-selection transaction. Discovery and ordinary native
 // loads never write files, allocate a slot, or silently start a solo session.
-internal static class NativeCoopSaveRecovery
+internal static partial class NativeCoopSaveRecovery
 {
     private const string ModId="probably_coop", IndexFile="saves_index.es3";
     private static readonly MethodInfo ReadElement=AccessTools.Method(typeof(ES3Reader),"ReadElement",new[]{typeof(bool)});
@@ -54,11 +54,11 @@ internal static class NativeCoopSaveRecovery
         return Publish(current, source, sourceBytes, true);
     }
 
-    private static CoopRun.Checkpoint Publish(CoopRun.Checkpoint current, string source, byte[] sourceBytes, bool importSolo)
+    private static CoopRun.Checkpoint Publish(CoopRun.Checkpoint current, string source, byte[] sourceBytes, bool importSolo, bool exportSolo=false)
     {
         int target=current.Slot;
-        bool copy=importSolo || current.Historical || current.StoredSlot!=current.Slot;
-        Guid run=importSolo ? Guid.NewGuid() : current.Run, nonce=current.Nonce;
+        bool copy=exportSolo || importSolo || current.Historical || current.StoredSlot!=current.Slot;
+        Guid run=exportSolo || importSolo ? Guid.NewGuid() : current.Run, nonce=current.Nonce;
         var active=ReadIndex("activeSaveSlotId",new List<int>()) ?? new List<int>();
         bool hadActive=ES3.KeyExists("activeSaveSlotId",IndexFile);
         if(copy) target=FindIndependentSlot(active);
@@ -77,7 +77,7 @@ internal static class NativeCoopSaveRecovery
             if(copy)
             {
                 var settings=new ES3Settings(source);
-                image=importSolo
+                image=exportSolo ? RewriteCoop(sourceBytes,settings,current,run,target) : importSolo
                     ? RewriteSolo(sourceBytes,settings,current.Run,current.StoredSlot,current.Day,run,target,out nonce)
                     : RewriteSlot(sourceBytes,settings,current.StoredSlot,target);
                 using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))
@@ -89,7 +89,8 @@ internal static class NativeCoopSaveRecovery
                 byte[] staged=NativeActorPersistence.ReadFileImage(temporary);
                 if(!staged.AsSpan().SequenceEqual(image))
                     throw Invalid("恢复副本写入后读回不一致。");
-                ValidateImage(staged,settings,run,target,current.Day,nonce);
+                if (exportSolo) ValidateSolo(staged,settings,run,target,current.Day);
+                else ValidateImage(staged,settings,run,target,current.Day,nonce);
                 // A crash before publication leaves only a non-save temporary
                 // file. A crash after it leaves a complete discoverable image.
                 // Same-directory Move is atomic and refuses an existing target.
@@ -113,6 +114,15 @@ internal static class NativeCoopSaveRecovery
                 if(!ReadIndex("activeSaveSlotId",new List<int>()).Contains(target) ||
                     observed==null || observed.slotId!=target || observed.dayCount!=current.Day || observed.credit!=current.Cash)
                     throw Invalid("原生存档登记未成功持久化。");
+            }
+            if(exportSolo)
+            {
+                if(!CoopRun.TryRead(target,run,out var solo,file,soloOnly:true) ||
+                    solo.StoredSlot!=target || solo.Day!=current.Day || solo.Cash!=current.Cash ||
+                    !SameDigest(image,solo.ImageDigest) || CoopRun.IsRegistered(run,target) ||
+                    !SameDigest(NativeActorPersistence.ReadFileImage(source),current.ImageDigest))
+                    throw Invalid("Solo copy verification failed.");
+                return solo;
             }
             markerAttempted=true;
             CoopRun.WriteRegistration(run,target);
@@ -142,6 +152,7 @@ internal static class NativeCoopSaveRecovery
             },"native registration");
             if(created) Rollback(() => DeleteOwnedCopy(path,image),"recovery copy");
             if(temporaryCreated) Rollback(() => DeleteOwnedCopy(temporary,image),"temporary recovery image");
+            if (exportSolo) throw new IOException(failure.Message, failure);
             if (importSolo && !temporaryCreated && !created && failure is InvalidDataException)
                 throw new IOException("The selected solo save could not be converted: " + failure.Message, failure);
             throw new IOException(importSolo ? "Could not create a co-op copy." : "合作档恢复未完成，未载入游戏。",failure);
@@ -247,6 +258,7 @@ internal static class NativeCoopSaveRecovery
         var modData = ReadScalar<Dictionary<string, string>>(nativeModData) == null
             ? new List<KeyValuePair<string, byte[]>>()
             : ReadObject(nativeModData, PlainSettings());
+        RebindExtensions(modData,sourceRun,storedSlot,run,targetSlot);
         modData.Add(new KeyValuePair<string, byte[]>(NativeActorCheckpoint.ModDataKey, Scalar(envelope.Encoded)));
         Replace(body, "runID", Scalar(run.ToString("D")));
         Replace(body, "saveSlotId", Scalar(targetSlot));

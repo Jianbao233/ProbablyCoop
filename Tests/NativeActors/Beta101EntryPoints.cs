@@ -15,6 +15,54 @@ internal static class Beta101EntryPoints
         new Guid("e3f29508-4345-4959-8823-cc6a2e414030") || typeof(PlayerStore).Module.ModuleVersionId ==
         new Guid("9b338c6b-82bc-46db-a458-3c72e76e2590");
 
+    private static void VerifyTravelConsent(Type world)
+    {
+        var instance=RuntimeHelpers.GetUninitializedObject(world);
+        var check=world.GetMethod("HasTravelConsent",Any)!;
+        bool Allowed(string site,byte actor,int mask)=>
+            (bool)check.Invoke(instance,new object[]{site,actor,mask})!;
+        world.GetField("host",Any)!.SetValue(instance,true);
+        foreach(string site in new[]{"dumping_ground","commissary","dr_jackson","return"})
+        {
+            var connected=world.GetField("peerConnected",Any)!;
+            connected.SetValue(instance,true);
+            Require(!Allowed(site,1,1) && !Allowed(site,2,2) && Allowed(site,2,3),
+                "A joint journey still requires both connected actors");
+            connected.SetValue(instance,false);
+            Require(Allowed(site,1,1) && !Allowed(site,2,2),
+                "Only the remaining host can travel after a partner disconnect");
+            connected.SetValue(instance,true);
+            Require(!Allowed(site,1,1),"Reconnecting must restore joint confirmation");
+        }
+        Console.WriteLine("PASS disconnected host departure and return, reconnect restores joint consent");
+    }
+
+    private static void VerifyTransfer(Type storage)
+    {
+        static JObject Cell(int x) => new JObject {
+            ["<minX>k__BackingField"]=x,["<minY>k__BackingField"]=0,["<width>k__BackingField"]=1,
+            ["<height>k__BackingField"]=1,["<flipped>k__BackingField"]=false,["<orientation>k__BackingField"]=0,
+            ["data"]=new JArray(1) };
+        static JObject Node(int uuid,string name,int x,params int[] children) => new JObject {
+            ["uuid"]=uuid,["uniqueId"]=uuid+name.Length*100,["identifier"]=name,["itemShape"]=Cell(x),
+            ["itemModifiedShape"]=Cell(x),["childItems"]=new JArray(children),
+            ["childItemInventoryNode"]=new JArray(children.Select(_=>1)) };
+        var image=new JObject { ["saveItems"]=new JArray(Node(0,"save_bag",0,1),Node(1,"book",0)) };
+        var carry=new JArray(Node(0,"backpack",7,1),Node(1,"key",0));
+        var before=carry.DeepClone();
+        var target=Activator.CreateInstance(storage,Any,null,new object[]{image.ToString(),"save_bag",2,1},null);
+        bool Add()=>(bool)storage.GetMethod("Add",Any)!.Invoke(target,new object[]{carry})!;
+        string Save()=>(string)storage.GetMethod("Encode",Any)!.Invoke(target,null)!;
+        Require(Add(),"fits last available cell");
+        var copy=Save();
+        var nodes=JObject.Parse(copy)["saveItems"]!;
+        Require(nodes.Count()==4 && (int)nodes[0]!["childItems"]![1]! == 2 &&
+            (int)nodes[2]!["childItems"]![0]! == 3 && (int)nodes[2]!["itemModifiedShape"]!["<minX>k__BackingField"]! == 1 &&
+            (int)nodes[3]!["uniqueId"]! == 301,"remap only local item IDs and move bag, preserving its child");
+        Require(!Add() && Save()==copy && JToken.DeepEquals(carry,before),"full grid never overwrites items or mutates source");
+        Console.WriteLine("PASS 101 solo transfer: nested bag, UUID collisions, last free cell and full grid");
+    }
+
     internal static int Run(string[] args)
     {
         if (args.Length != 1 || !File.Exists(args[0]))
@@ -22,6 +70,9 @@ internal static class Beta101EntryPoints
         var mod = Assembly.LoadFrom(Path.GetFullPath(args[0]));
         Type TypeOf(string name) => mod.GetType("ProbablyCoop." + name, throwOnError: true)!;
         var stash = typeof(PlayerStore).Assembly.GetType("HiddenStashHelper", throwOnError: true)!;
+        Beta101CaptureLifetime.Run(TypeOf("NativeWorld"), TypeOf("NativeModelContext"));
+        VerifyTravelConsent(TypeOf("NativeWorld"));
+        VerifyTransfer(TypeOf("NativeCoopSaveRecovery+Storage"));
         var opening = TypeOf("NativeOpening");
         var kit = Method(typeof(NewGameData), "GiveScenarioKit");
         var perks = Method(typeof(NewGameData), "GivePerkStartingItems");

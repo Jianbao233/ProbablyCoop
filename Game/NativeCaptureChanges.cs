@@ -34,7 +34,9 @@ internal sealed partial class NativeWorld
     }
     private CaptureScope captureScope;
     private bool capturingChanges;
-    private long capturePass;
+    private long capturePass, captureSequence;
+    private int auditStep;
+    private readonly Stack<CaptureScope> idleScopes=new Stack<CaptureScope>();
     private readonly Queue<GameItem> auditQueue=new Queue<GameItem>();
     private readonly HashSet<GameItem> queuedForAudit=new HashSet<GameItem>();
     private double nextStockAudit;
@@ -49,6 +51,9 @@ internal sealed partial class NativeWorld
     private static readonly Lazy<FieldInfo[]> CaptureQueryFields=new Lazy<FieldInfo[]>(()=>
         WorldFields.Where(f=>f.Name is not ("totalPlayTimeSeconds" or "runPlayTimeSeconds")).ToArray());
     private Dictionary<uint,(GameItem Item,ulong Version)> pendingCaptureVersions;
+    // Main-thread confirmation owns these versions. Workers only receive the
+    // frozen snapshot. Clear item references on completion or reset.
+    private readonly Dictionary<uint,(GameItem Item,ulong Version)> versionBuffer=new();
     private long captureReadCount,captureReuseCount;
     private double nextCaptureChangeStats;
 
@@ -93,12 +98,23 @@ internal sealed partial class NativeWorld
         }
     }
 
+    private void ResetStockAudit()
+    {
+        auditQueue.Clear(); queuedForAudit.Clear(); nextStockAudit=0;
+        // A smaller shop stops consuming the audit queue. On re-entry seed
+        // previously cached roots too, even if their next capture is borrowed.
+        if(!denseTooltips || FullCaptureRequested) return;
+        foreach(var item in captureRoots.Keys)
+            if(queuedForAudit.Add(item)) auditQueue.Enqueue(item);
+    }
+
     private void ResetCaptureChanges()
     {
-        captureChanges.Clear(); captureRoots.Clear(); untrackedCaptureRoots.Clear(); pendingCaptureVersions=null;
-        captureQueryValues=null; captureQueryActors=captureQueryClient=null; captureQueryScene=null;
+        captureChanges.Clear(); captureRoots.Clear(); untrackedCaptureRoots.Clear(); pendingCaptureVersions=null; versionBuffer.Clear();
+        lastClientRows=null; captureQueryValues=null; captureQueryActors=captureQueryClient=null; captureQueryScene=null;
         capturedItemNames.Clear(); refreshItemNames=true; captureWake=true;
-        auditQueue.Clear(); queuedForAudit.Clear(); nextStockAudit=0; externalCaptureWriters=null; capturedViewInterest=null;
+        capturedRootsThisPass.Clear(); ResetStockAudit();
+        externalCaptureWriters=null; capturedViewInterest=null;
         checkpointPreparation=null; checkpointPreparationDone=false;
     }
     private void BeginChangedCapture(JObject actors,JObject client)
@@ -111,24 +127,42 @@ internal sealed partial class NativeWorld
         {
             nativeFullCapture=true;
             borrowCapturedRecords=false;
-            if(captureRoots.Count!=0) ResetCaptureChanges();
+            ResetCaptureChanges();
             Debug.Log("[probably_coop] Inventory uses full capture");
         }
         if(FullCaptureRequested) return;
         // Shared/person-dependent queries (ownership, price, permissions and
         // tooltips) cannot inherit a result from a different business context.
         var store=PlayerStore.Instance;
-        var values=CaptureQueryFields.Value.Select(f=>f.GetValue(store)).ToArray();
+        var fields=CaptureQueryFields.Value;
+        bool changed=captureQueryValues==null;
+        captureQueryValues??=new object[fields.Length];
+        for(int i=0;i<fields.Length;i++)
+        {
+            var value=fields[i].GetValue(store);
+            if(!Equals(captureQueryValues[i],value)) changed=true;
+            captureQueryValues[i]=value;
+        }
         object scene=MapUIManager.Instance.Current;
-        if(captureQueryValues==null || !values.SequenceEqual(captureQueryValues) ||
-            !JToken.DeepEquals(actors,captureQueryActors) || !JToken.DeepEquals(client,captureQueryClient) ||
+        bool newClientData=!JToken.DeepEquals(client,captureQueryClient);
+        if(changed || newClientData || !JToken.DeepEquals(actors,captureQueryActors) ||
             !ReferenceEquals(scene,captureQueryScene)) captureChanges.InvalidateAll();
-        captureQueryValues=values; captureQueryActors=actors; captureQueryClient=(JObject)client?.DeepClone(); captureQueryScene=scene;
+        captureQueryActors=actors;
+        // itemQueries is attached after this call. Keep a private snapshot
+        // of the customer only when those input fields actually changed.
+        if(newClientData) captureQueryClient=(JObject)client?.DeepClone();
+        if(client==null) lastClientRows=null;
+        captureQueryScene=scene;
         // Independent rotating verification catches direct field/list writes by
         // content mods. Mutations through native setters do not wait for it.
-        ++capturePass;
+        // Preserve the rotating audit budget for unhooked third-party writes.
+        int steps=passiveWindow.AdvanceAudit();
+        auditStep=HasExternalCaptureWriters ? steps : 1;
+        capturePass+=auditStep;
+        captureSequence++;
         capturedRootsThisPass.Clear();
-        pendingCaptureVersions=new Dictionary<uint,(GameItem,ulong)>();
+        versionBuffer.Clear();
+        pendingCaptureVersions=versionBuffer;
         // A periodic full checkpoint can expand locally verified records on
         // the worker. Initial joins and explicit repair keep a fresh capture.
         borrowCapturedRecords=NativeCaptureComparison.Current==null && authorityBasis!=null && !link.NeedsFull;
@@ -167,8 +201,9 @@ internal sealed partial class NativeWorld
         }
         if(unchanged) fields.AuditedRecords.Add(id);
         captureReadCount++;
-        captureChanges.Forget(item); captureChanges.Version(item);
-        var scope=new CaptureScope {Item=item}; captureScope=scope;
+        captureChanges.Recapture(item);
+        var scope=idleScopes.Count==0 ? new CaptureScope() : idleScopes.Pop();
+        scope.Item=item; scope.NextAudit=long.MaxValue; captureScope=scope;
         int firstTooltip=tooltipTickets.Count;
         bool wasCapturing=capturingChanges; capturingChanges=true;
         JObject result;
@@ -177,10 +212,23 @@ internal sealed partial class NativeWorld
         parentScope?.Nodes.AddRange(scope.Nodes);
         int auditPasses=denseTooltips && !HasExternalCaptureWriters ? 32 : 8;
         if(denseTooltips && queuedForAudit.Add(item)) auditQueue.Enqueue(item);
-        long audit=previous==null ? capturePass+1+id%(uint)auditPasses : previous.OwnAudit<=capturePass ? capturePass+auditPasses : previous.OwnAudit;
-        var entry=new CapturedRoot { Version=captureChanges.Version(item),Parent=item.parentInventory,Root=captureRoot,Key=captureTooltipKey,
-            OwnAudit=audit,NextAudit=Math.Min(audit,scope.NextAudit),
-            Nodes=scope.Nodes.ToArray(),Tooltips=tooltipTickets.Skip(firstTooltip).ToArray() };
+        long audit=previous==null ? capturePass+1+id%(uint)auditPasses :
+            previous.OwnAudit<=capturePass ? PassiveCaptureWindow.NextAudit(capturePass,captureSequence,id,auditStep,auditPasses) :
+            previous.OwnAudit;
+        // These arrays are only used by the host traversal. Workers receive
+        // immutable record markers and version numbers, never the scratch lists.
+        var entry=previous??new CapturedRoot();
+        entry.Confirmed=false;
+        entry.Version=captureChanges.Version(item); entry.Parent=item.parentInventory;
+        entry.Root=captureRoot; entry.Key=captureTooltipKey;
+        entry.OwnAudit=audit; entry.NextAudit=Math.Min(audit,scope.NextAudit);
+        if(entry.Nodes?.Length!=scope.Nodes.Count) entry.Nodes=new uint[scope.Nodes.Count];
+        scope.Nodes.CopyTo(entry.Nodes);
+        int length=tooltipTickets.Count-firstTooltip;
+        if(entry.Tooltips?.Length!=length) entry.Tooltips=new TooltipTicket[length];
+        tooltipTickets.CopyTo(firstTooltip,entry.Tooltips,0,length);
+        scope.Item=null; scope.Nodes.Clear();
+        if(scope.Nodes.Capacity<=4096 && idleScopes.Count<32) idleScopes.Push(scope);
         if(parentScope!=null) parentScope.NextAudit=Math.Min(parentScope.NextAudit,entry.NextAudit);
         captureRoots[item]=entry; pendingCaptureVersions[id]=(item,entry.Version);
         return result;
@@ -206,7 +254,10 @@ internal sealed partial class NativeWorld
     private void EndChangedCapture()
     {
         if(FullCaptureRequested) return;
-        foreach(var item in captureRoots.Keys.Where(item=>!capturedRootsThisPass.Contains(item)).ToArray())
+        List<GameItem> removed=null;
+        foreach(var root in captureRoots.Keys)
+            if(!capturedRootsThisPass.Contains(root)) (removed??=new List<GameItem>()).Add(root);
+        if(removed!=null) foreach(var item in removed)
         { captureRoots.Remove(item); captureChanges.Forget(item); untrackedCaptureRoots.Remove(item); refreshItemNames|=capturedItemNames.Remove(item); }
         if((NativeBackgroundQa.Enabled || NativePerformance.Detailed) && Time.realtimeSinceStartupAsDouble>=nextCaptureChangeStats)
         {
@@ -227,6 +278,7 @@ internal sealed partial class NativeWorld
                 entry.Confirmed=packed.Checkpoint!=null || packed.ConfirmedRecords.Contains(pair.Key);
         }
         pendingCaptureVersions=null;
+        versionBuffer.Clear();
     }
 }
 

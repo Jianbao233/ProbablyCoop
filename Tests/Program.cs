@@ -9,7 +9,11 @@ using ProbablyCoop.Core;
 var build = new byte[Wire.FingerprintSize];
 if (args.Length > 0)
 {
-    if (args[0] == "--local-guest" && args.Length == 4)
+    if (args.Length == 2 && args[0] == "--quick")
+        QuickChecks.Run(args[1]);
+    else if (args.Length == 2 && args[0] == "--replay-stock")
+        QuickChecks.Replay(args[1]);
+    else if (args[0] == "--local-guest" && args.Length == 4)
         HeadlessGuest.Run(args[1], HeadlessGuest.ReadFingerprint(args[2], args[3]));
     else if (args[0] == "--fixture-guest" && args.Length == 2)
         HeadlessGuest.Run(args[1], build);

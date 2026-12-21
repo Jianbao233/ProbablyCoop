@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
@@ -31,7 +32,8 @@ internal sealed partial class CoopPanel : IDisposable
     private int checkpointStartFrame;
     private CustomUIElement code, roomCode, status, join, copy, leave, approve, decline, access;
     private CustomUIElement shopStatus, heading, carry, steamHint, playerNameInput, newRun, reopenOpening;
-    private CustomUIElement resumeRun, importSolo, shopResume;
+    private CustomUIElement resumeRun, importSolo, shopResume, returnCode;
+    private double returnCopiedUntil;
     private RectTransform panelBody;
     private ScrollRect panelScroll;
     private CustomUIElement lanToggle, joinFromMenu, resumeModJoin;
@@ -128,7 +130,8 @@ internal sealed partial class CoopPanel : IDisposable
             if(menuLabel.text!=title) menuLabel.text=title;
             if(originalMenuLabel!=null && menuLabel.font!=originalMenuLabel.font) menuLabel.font=originalMenuLabel.font;
         }
-        entries.Tick(inMenu, menuButton != null, window?.IsVisible == true, Open);
+        entries.Tick(inMenu, menuButton != null, window?.IsVisible == true, Open,
+            inShop && room.CanApprove && NativePlatform.IsAndroid && CoopSettings.ShowJoinAlert);
         TickCheckpointScan();
         if(joinRequestedFrame is int frame && frame!=Time.frameCount)
         {
@@ -142,7 +145,8 @@ internal sealed partial class CoopPanel : IDisposable
         }
         if(Input.GetKeyDown(KeyCode.F7) && !InputFocused(code) && !ipv4.InputFocused && !InputFocused(roomCode))
         {
-            if(checkpoints?.IsVisible==true) checkpoints.Close();
+            if(sakuraGuide?.IsVisible==true) sakuraGuide.Close();
+            else if(checkpoints?.IsVisible==true) checkpoints.Close();
             else if(window?.IsVisible==true) window.Hide();
             else Open();
         }
@@ -183,6 +187,88 @@ internal sealed partial class CoopPanel : IDisposable
         menuButton.SetActive(true);
     }
 
+    private bool CompactShop => NativePlatform.IsAndroid;
+    private void ShopButton(CustomUIBuilder b,string key,Action action,string id=null)
+    {
+        b.AddButton(Loc(key),action,id);
+        GrowShopControl(b.Last,CompactShop ? 26 : 23,CompactShop ? 58 : 46);
+        var layout=b.Last.root.GetComponent<LayoutElement>();
+        layout.flexibleWidth=1;
+        layout.minWidth=100;
+        layout.preferredWidth=key=="contact_discord" ? 380 : 180;
+        if(b.Last.text!=null)
+        {
+            b.Last.text.enableAutoSizing=true;
+            b.Last.text.fontSizeMin=16;
+            b.Last.text.fontSizeMax=CompactShop ? 26 : 23;
+        }
+    }
+
+    private void ShopDashboard(CustomUIBuilder b)
+    {
+        if(!CompactShop) b.BeginRow(16);
+        BeginSection(b,!CompactShop);
+        roomActions=b.CurrentContainer.gameObject;
+        TintPanel(b,new Color32(47,41,59,255),true);
+        b.AddHeader(Loc("shop_room_controls"));
+        GrowShopControl(b.Last,26);
+        b.BeginRow(10,TextAnchor.MiddleLeft);
+        b.AddInput(Loc("room_code")); roomCode=b.Last;
+        roomCode.input.readOnly=true;
+        roomCode.input.textComponent.fontSize=24;
+        GrowShopControl(roomCode,24,48);
+        var codeLayout=roomCode.root.GetComponent<LayoutElement>();
+        codeLayout.minWidth=140;
+        codeLayout.preferredWidth=330;
+        codeLayout.flexibleWidth=2;
+        ShopButton(b,"copy",CopyRoomCode); copy=b.Last;
+        b.End().BeginRow(10,TextAnchor.MiddleLeft);
+        ShopButton(b,"pause_joins",()=>{room.SetAcceptingJoins(!room.AcceptingJoins); Refresh();}); access=b.Last;
+        ShopButton(b,"shop_load",()=>OpenCheckpoints(),"reload_in_shop"); shopResume=b.Last;
+        ShopButton(b,"leave",LeaveRoom); leave=b.Last;
+        b.End();
+        ShopButton(b,"return_invite",CopyReturnCode,"coop_return_invite"); returnCode=b.Last;
+        b.End();
+        BeginSection(b,!CompactShop);
+        TintPanel(b,new Color32(47,41,59,255),true);
+        b.AddHeader(Loc("player_name")); GrowShopControl(b.Last,26);
+        b.BeginRow(12,TextAnchor.MiddleLeft);
+        b.AddInput(Loc("player_name_input"),CoopSettings.PointerName); playerNameInput=b.Last;
+        playerNameInput.input.characterLimit=PointerProfile.NameLimit;
+        playerNameInput.input.textComponent.fontSize=24;
+        playerNameInput.input.onSubmit.AddListener(_=>SavePlayerName());
+        GrowShopControl(playerNameInput,24,48);
+        var nameLayout=playerNameInput.root.GetComponent<LayoutElement>();
+        nameLayout.minWidth=140;
+        nameLayout.preferredWidth=280;
+        nameLayout.flexibleWidth=2;
+        ShopButton(b,"change_player_name",SavePlayerName);
+        b.End().BeginRow(12,TextAnchor.MiddleLeft);
+        entries.AddLauncherOption(b);
+        GrowShopControl(b.Last,22);
+        ShopButton(b,"shop_carry",()=>NativeActorCarryUi.Toggle()); carry=b.Last;
+        b.End();
+        b.AddLabel(""); shopStatus=b.Last; GrowShopControl(shopStatus,20);
+        b.End();
+        if(!CompactShop) b.End();
+        b.BeginRow(14,TextAnchor.MiddleLeft);
+        BeginSection(b,true);
+        TintPanel(b,TerminalBackground,true);
+        b.AddLabel(""); terminalSummary=b.Last; terminalSummary.text.richText=false;
+        StyleLabel(terminalSummary,TextAlignmentOptions.Left,TerminalInk,23);
+        b.End().BeginPanel(width:CompactShop ? 295 : 310,padding:8,spacing:9);
+        ShopButton(b,"terminal_details_title",OpenConnectionDetails,"connection_details");
+        ShopButton(b,"sakura_guide",OpenSakuraGuide,"sakura_guide");
+        b.End().End();
+        b.BeginRow(10);
+        ShopButton(b,"contact_qq_group",()=>CopyContact("1132567943","contact_qq_group_copied"));
+        ShopButton(b,"contact_author_qq",()=>CopyContact("1600597561","contact_author_qq_copied"));
+        if(CompactShop) b.End().BeginRow(10);
+        ShopButton(b,"contact_discord",()=>CopyContact("jianbao1954","contact_discord_copied"));
+        ShopButton(b,"contact_bilibili",()=>CopyContact("https://space.bilibili.com/234054413","contact_bilibili_copied"));
+        b.End();
+    }
+
     private void Open()
     {
         if(partnerPickerVisible) return;
@@ -209,7 +295,7 @@ internal sealed partial class CoopPanel : IDisposable
         panelBody=builder.CurrentContainer;
         if (inShop)
         {
-            builder.BeginPanel(alignment: TextAnchor.UpperLeft, padding: 20, spacing: 8);
+            builder.BeginPanel(alignment: TextAnchor.UpperLeft, padding: 10, spacing: 6);
             shopOverview=builder.CurrentContainer.gameObject;
             TintPanel(builder, new Color32(53, 46, 63, 255), ensureBackground: true);
             builder.BeginRow(14, TextAnchor.MiddleLeft);
@@ -218,10 +304,6 @@ internal sealed partial class CoopPanel : IDisposable
         if (inShop)
         {
             StyleLabel(heading, TextAlignmentOptions.Left, new Color32(235, 218, 191, 255), 34);
-            builder.AddFlexibleSpace();
-            builder.AddButton(Loc("world_reload_button"), () => OpenCheckpoints(), "reload_in_shop");
-            shopResume=builder.Last;
-            GrowShopControl(shopResume, 24, 48);
             builder.End();
         }
         builder.AddLabel(""); status=builder.Last; status.text.richText=false;
@@ -231,18 +313,18 @@ internal sealed partial class CoopPanel : IDisposable
             AddJoinApproval(builder);
             builder.End();
         }
-        BeginSection(builder);
-        if (inShop) TintPanel(builder, new Color32(45, 44, 56, 255), ensureBackground: true);
-        builder.BeginRow(12,TextAnchor.MiddleLeft);
-        builder.AddHeader(Loc("terminal_title"));
-        if (inShop) GrowShopControl(builder.Last, 26);
-        builder.AddFlexibleSpace();
-        builder.AddButton(Loc("terminal_details_title"),OpenConnectionDetails,"connection_details");
-        if (inShop) GrowShopControl(builder.Last, 24, 42);
-        builder.End();
-        builder.AddLabel(""); terminalSummary=builder.Last; terminalSummary.text.richText=false;
-        if (inShop) GrowShopControl(terminalSummary, 22);
-        builder.End();
+        if(!inShop)
+        {
+            BeginSection(builder);
+            builder.BeginRow(12,TextAnchor.MiddleLeft);
+            builder.AddHeader(Loc("terminal_title"));
+            builder.AddFlexibleSpace();
+            builder.AddButton(Loc("sakura_guide"),OpenSakuraGuide,"sakura_guide");
+            builder.AddButton(Loc("terminal_details_title"),OpenConnectionDetails,"connection_details");
+            builder.End();
+            builder.AddLabel(""); terminalSummary=builder.Last; terminalSummary.text.richText=false;
+            builder.End();
+        }
 
         builder.BeginPanel(alignment:TextAnchor.UpperLeft,padding:16,spacing:10);
         progressSection=builder.CurrentContainer.gameObject;
@@ -307,32 +389,22 @@ internal sealed partial class CoopPanel : IDisposable
         builder.End().End().End();
         builder.AddLabel(Loc("join_from_menu")); joinFromMenu=builder.Last;
 
-        if (inShop)
+        if(inShop) ShopDashboard(builder);
+        else
         {
-            BeginSection(builder);
+            builder.BeginRow(10);
             roomActions=builder.CurrentContainer.gameObject;
-            builder.AddHeader(Loc("shop_room_controls"));
-            GrowShopControl(builder.Last, 26);
+            builder.AddInput(Loc("room_code")); roomCode=builder.Last;
+            roomCode.input.readOnly=true;
+            builder.AddButton(Loc("copy"),CopyRoomCode); copy=builder.Last;
+            builder.AddButton(Loc("leave"),LeaveRoom); leave=builder.Last;
+            builder.End();
+            builder.AddButton(Loc("opening_reopen"), () => opening.Reopen(this)); reopenOpening=builder.Last;
+            builder.AddButton(Loc("pause_joins"),()=>{ room.SetAcceptingJoins(!room.AcceptingJoins); Refresh(); }); access=builder.Last;
+            builder.AddButton(Loc("return_invite"), CopyReturnCode, "coop_return_invite");
+            returnCode = builder.Last;
+            AddJoinApproval(builder);
         }
-        builder.BeginRow(10);
-        if (!inShop) roomActions=builder.CurrentContainer.gameObject;
-        builder.AddInput(Loc("room_code")); roomCode=builder.Last;
-        roomCode.input.readOnly=true;
-        builder.AddButton(Loc("copy"),CopyRoomCode); copy=builder.Last;
-        builder.AddButton(Loc("leave"),LeaveRoom); leave=builder.Last;
-        if (inShop)
-        {
-            roomCode.input.textComponent.fontSize = 23;
-            GrowShopControl(roomCode, 23, 46);
-            GrowShopControl(copy, 23, 46);
-            GrowShopControl(leave, 23, 46);
-        }
-        builder.End();
-        if (inShop) builder.End();
-        builder.AddButton(Loc("opening_reopen"), () => opening.Reopen(this)); reopenOpening=builder.Last;
-        builder.AddButton(Loc("pause_joins"),()=>{ room.SetAcceptingJoins(!room.AcceptingJoins); Refresh(); }); access=builder.Last;
-        if (inShop) GrowShopControl(access, 23, 39);
-        if (!inShop) AddJoinApproval(builder);
         BeginSection(builder);
         saveRow=builder.CurrentContainer.gameObject;
         builder.AddHeader(Loc("coop_saves_heading"));
@@ -344,32 +416,35 @@ internal sealed partial class CoopPanel : IDisposable
         builder.AddButton(Loc("solo_import_button"),OpenSoloCheckpoints,"import_solo"); importSolo=builder.Last;
         builder.End();
         builder.End();
-        BeginSection(builder);
-        builder.AddHeader(Loc("player_options_heading"));
-        builder.BeginRow(12,TextAnchor.MiddleLeft);
-        builder.AddLabel(Loc("player_name"));
-        builder.AddInput(Loc("player_name_input"),CoopSettings.PointerName); playerNameInput=builder.Last;
-        playerNameInput.input.characterLimit=PointerProfile.NameLimit;
-        var nameLayout=playerNameInput.root.GetComponent<LayoutElement>() ?? playerNameInput.root.AddComponent<LayoutElement>();
-        nameLayout.minWidth=170;
-        nameLayout.flexibleWidth=1;
-        playerNameInput.input.onSubmit.AddListener(_=>SavePlayerName());
-        builder.AddButton(Loc("change_player_name"),SavePlayerName);
-        builder.End();
-        if(!inMenu) entries.AddLauncherOption(builder);
-        builder.AddButton(Loc("personal_carry"),()=>NativeActorCarryUi.Toggle()); carry=builder.Last;
-        builder.AddLabel(""); shopStatus=builder.Last;
-        builder.End();
+        if(!inShop)
+        {
+            BeginSection(builder);
+            builder.AddHeader(Loc("player_options_heading"));
+            builder.BeginRow(12,TextAnchor.MiddleLeft);
+            builder.AddLabel(Loc("player_name"));
+            builder.AddInput(Loc("player_name_input"),CoopSettings.PointerName); playerNameInput=builder.Last;
+            playerNameInput.input.characterLimit=PointerProfile.NameLimit;
+            var nameLayout=playerNameInput.root.GetComponent<LayoutElement>() ?? playerNameInput.root.AddComponent<LayoutElement>();
+            nameLayout.minWidth=170;
+            nameLayout.flexibleWidth=1;
+            playerNameInput.input.onSubmit.AddListener(_=>SavePlayerName());
+            builder.AddButton(Loc("change_player_name"),SavePlayerName);
+            builder.End();
+            builder.AddButton(Loc("personal_carry"),()=>NativeActorCarryUi.Toggle()); carry=builder.Last;
+            builder.AddLabel(""); shopStatus=builder.Last;
+            builder.End();
 
-        BeginSection(builder);
-        builder.AddHeader(Loc("contact_title"));
-        builder.BeginRow(12);
-        builder.AddButton(Loc("contact_qq_group"),()=>CopyContact("1132567943","contact_qq_group_copied"));
-        builder.AddButton(Loc("contact_author_qq"),()=>CopyContact("1600597561","contact_author_qq_copied"));
-        builder.End().BeginRow(12);
-        builder.AddButton(Loc("contact_discord"),()=>CopyContact("jianbao1954","contact_discord_copied"));
-        builder.AddButton(Loc("contact_bilibili"),()=>CopyContact("https://space.bilibili.com/234054413","contact_bilibili_copied"));
-        builder.End().End().End().End();
+            BeginSection(builder);
+            builder.AddHeader(Loc("contact_title"));
+            builder.BeginRow(12);
+            builder.AddButton(Loc("contact_qq_group"),()=>CopyContact("1132567943","contact_qq_group_copied"));
+            builder.AddButton(Loc("contact_author_qq"),()=>CopyContact("1600597561","contact_author_qq_copied"));
+            builder.End().BeginRow(12);
+            builder.AddButton(Loc("contact_discord"),()=>CopyContact("jianbao1954","contact_discord_copied"));
+            builder.AddButton(Loc("contact_bilibili"),()=>CopyContact("https://space.bilibili.com/234054413","contact_bilibili_copied"));
+            builder.End().End();
+        }
+        builder.End().End();
         window=builder.Show(); window.BringToFront(); displaySignature=null; Refresh();
         Debug.Log("[probably_coop] room panel opened");
     }
@@ -625,6 +700,9 @@ internal sealed partial class CoopPanel : IDisposable
         var session=room.Session;
         bool real=session?.Shop.View.Active==true;
         bool justCopied=Time.realtimeSinceStartupAsDouble<copiedUntil;
+        bool canReturn = room.Ipv4HostEndpoint != null && room.AcceptingJoins && session?.State == LinkState.Connected;
+        if (!canReturn) returnCopiedUntil = 0;
+        bool copiedReturn = Time.realtimeSinceStartupAsDouble < returnCopiedUntil;
         bool steamJoinBusy=Time.realtimeSinceStartupAsDouble<steamJoinBusyUntil;
         bool showSetup=!room.HasLobby && !room.Busy;
         bool showJoin = inMenu && showSetup;
@@ -637,12 +715,15 @@ internal sealed partial class CoopPanel : IDisposable
         bool showSaves=CanPickCoopCheckpoint;
         var issue = CurrentIssue();
         var connectionState=RoomConnectionStatus.Format(room,joinPhase,joinCounters);
-        terminalSummary.SetText(issue.Code==null ? connectionState.Summary : $"[{issue.Code}] {issue.Advice}");
+        string summary=issue.Code==null ? connectionState.Summary : $"[{issue.Code}] {issue.Advice}";
+        if(inShop && !CompactShop && connectionLog.Count>0)
+            summary+="\n"+string.Join("\n",System.Linq.Enumerable.Skip(connectionLog,Math.Max(0,connectionLog.Count-2)));
+        if(terminalSummary.text.text!=summary) terminalSummary.SetText(summary);
         string history=showHistory ? string.Join("\n",joinSteps) : "";
         Vector2 available=PanelViewport();
         var endpoint = room.Ipv4HostEndpoint;
         string signature=$"{room.Status}/{room.Detail}/{room.Code}/{room.Busy}/{room.CanApprove}/"+
-            $"{room.PartnerName}/{session?.State}/{real}/{inShop}/{NativeActorCarryUi.Available}/{MapUIManager.Instance?.IsOutside}/{justCopied}/{steamJoinBusy}/{room.FriendsCanJoin}/{showMapping}"+
+            $"{room.PartnerName}/{session?.State}/{real}/{inShop}/{NativeActorCarryUi.Available}/{MapUIManager.Instance?.IsOutside}/{justCopied}/{steamJoinBusy}/{room.FriendsCanJoin}/{showMapping}/{canReturn}/{copiedReturn}"+
             $"/{joinPhase}/{joinPercentage:F3}/{joinCounters}/{joinFailureReason}/{history}/{showHistory}/{session?.Native.SynchronizationFailed}/{room.AcceptingJoins}/{showLan}/{showSaves}/{showResumeModJoin}/{issue.Code}/{opening.HasGuestDraft}/{available}";
         if(signature==displaySignature) return;
         displaySignature=signature;
@@ -665,6 +746,8 @@ internal sealed partial class CoopPanel : IDisposable
         copy.SetText(Loc(justCopied ? "code_copied" : "copy"));
         leave.SetVisible(room.HasLobby || room.Busy);
         leave.SetText(Loc(room.IsHost ? "close_room" : room.Busy ? "cancel_connection" : "leave"));
+        returnCode.SetVisible(canReturn);
+        returnCode.SetText(Loc(copiedReturn ? "return_invite_copied" : "return_invite"));
         access.SetVisible(showAccess);
         access.SetText(Loc(room.AcceptingJoins ? "pause_joins" : "resume_joins"));
         approve.SetVisible(room.CanApprove);
@@ -676,7 +759,7 @@ internal sealed partial class CoopPanel : IDisposable
             steamJoinBusy ? Loc("status_steam_join_busy") :
             Loc(real && room.Status=="connected" ? "status_shop_connected" : "status_"+room.Status)+detail+
             (showAccess && !room.AcceptingJoins ? "\n"+Loc("joins_paused") : ""));
-        status.SetVisible(!showSetup || room.Status!="idle" || steamJoinBusy);
+        status.SetVisible((!inShop || showSetup || issue.Code!=null || room.CanApprove || !room.AcceptingJoins) && (!showSetup || room.Status!="idle" || steamJoinBusy));
         progressSection.SetActive(showProgress);
         joinProgressTrack.SetActive(showProgress && joinPhase!="sync_disconnected");
         joinProgressLabel.SetVisible(showProgress);
@@ -702,12 +785,12 @@ internal sealed partial class CoopPanel : IDisposable
         bool waitingForPartner=pairedOpening && session?.State!=LinkState.Connected;
         newRun.SetText(Loc(pairedOpening ? "opening_title" : "new_run"));
         newRun.SetInteractable(!waitingForPartner);
-        reopenOpening.SetVisible(inMenu && room.IsGuest && opening.HasGuestDraft);
+        if(!inShop) reopenOpening.SetVisible(inMenu && room.IsGuest && opening.HasGuestDraft);
         carry.SetVisible(!inMenu && NativeActorCarryUi.Available);
         carry.SetInteractable(MapUIManager.Instance?.IsOutside==false);
         if(playerNameInput?.input?.isFocused!=true && playerNameInput.GetString()!=CoopSettings.PointerName)
             playerNameInput.SetString(CoopSettings.PointerName);
-        shopStatus.SetVisible(inShop || inMenu && room.IsHost);
+        shopStatus.SetVisible(inMenu && room.IsHost);
         shopStatus.SetText(Loc(inShop ? "native_hint" : waitingForPartner ? "opening_connect_partner" : "host_start_hint"));
         RefreshAvailability();
         ResizePanel(available);
@@ -729,7 +812,13 @@ internal sealed partial class CoopPanel : IDisposable
     private void ResizePanel(Vector2 available)
     {
         var rect=window.Rect;
-        float width=Mathf.Min(inShop ? 1560 : 1160,Mathf.Max(480,available.x-64));
+        if(inShop)
+        {
+            float scale=CompactShop ? 0.90f : Mathf.Clamp(available.x/1710f,0.66f,1f);
+            rect.localScale=new Vector3(scale,scale,1);
+            available/=scale;
+        }
+        float width=Mathf.Min(inShop ? (CompactShop ? 1260 : 1660) : 1160,Mathf.Max(480,available.x-64));
         if(!Mathf.Approximately(rect.rect.width,width))
             window.SetSize(width,rect.rect.height);
         LayoutRebuilder.ForceRebuildLayoutImmediate(rect);
@@ -881,10 +970,23 @@ internal sealed partial class CoopPanel : IDisposable
         Refresh();
     }
 
+    private void CopyReturnCode()
+    {
+        if (Time.realtimeSinceStartupAsDouble < returnCopiedUntil) return;
+        var invitation = room.IssueReturnCode();
+        if (string.IsNullOrEmpty(invitation)) return;
+        GUIUtility.systemCopyBuffer = invitation;
+        copiedUntil = 0;
+        returnCopiedUntil = Time.realtimeSinceStartupAsDouble + 4;
+        if (inShop) StoreUIManager.Instance?.Notify(Loc("return_invite_help"));
+        Refresh();
+    }
+
     private void CopyRoomCode()
     {
         if(!room.IsHost || room.Code.Length==0) return;
         GUIUtility.systemCopyBuffer=room.Code;
+        returnCopiedUntil = 0;
         copiedUntil=Time.realtimeSinceStartupAsDouble+1.5;
         Refresh();
     }
@@ -1011,6 +1113,16 @@ internal sealed partial class CoopPanel : IDisposable
         builder.BeginScrollFlexible(180);
         try
         {
+            builder.AddLabel(Loc("convert_export"));
+            var coop = CoopRun.ListCheckpoints().Where(x=>x.HasActors && !x.NeedsRecovery && !x.Historical).ToList();
+            if (coop.Count == 0) builder.AddLabel(Loc("convert_none"));
+            foreach (var save in coop)
+            {
+                string label = string.Format(Loc("solo_import_row"), save.Name, save.Slot + 1, save.Day, save.Cash);
+                builder.AddButton(label, () => ConfirmSoloImport(save, errorLabel, true), "export_slot_" + save.Slot);
+                if (builder.Last.text != null) builder.Last.text.richText = false;
+            }
+            builder.AddLabel(Loc("convert_import"));
             var saves = CoopRun.ListSoloCheckpoints();
             if (saves.Count == 0) builder.AddLabel(Loc("solo_import_no_saves"));
             foreach (var save in saves)
@@ -1032,7 +1144,7 @@ internal sealed partial class CoopPanel : IDisposable
         window?.Hide();
     }
 
-    private void ConfirmSoloImport(CoopRun.Checkpoint selected, CustomUIElement errorLabel)
+    private void ConfirmSoloImport(CoopRun.Checkpoint selected, CustomUIElement errorLabel, bool export=false)
     {
         var confirmation = MainMenuUIController.Instance?.confirmPanelUIManager;
         var source = checkpoints;
@@ -1040,19 +1152,30 @@ internal sealed partial class CoopPanel : IDisposable
         errorLabel.SetVisible(false);
         source.Hide();
         bool answered = false;
-        confirmation.OpenPanel(string.Format(Loc("solo_import_confirm"), selected.Slot + 1, selected.Day, selected.Cash), () =>
+        confirmation.OpenPanel(string.Format(Loc(export ? "convert_confirm" : "solo_import_confirm"), selected.Slot + 1, selected.Day, selected.Cash), () =>
         {
             if (answered) return;
             answered = true;
             if (!inMenu || room.IsGuest || !ReferenceEquals(checkpoints, source) || !source.IsAlive) return;
             CoopRun.Checkpoint imported;
             string reason;
-            try { imported = CoopRun.ImportSolo(selected, out reason); }
+            try
+            {
+                if(export)
+                {
+                    var solo=NativeCoopSaveRecovery.ExportSolo(selected);
+                    errorLabel.SetText(string.Format(Loc("convert_done"),solo.Slot+1));
+                    errorLabel.SetVisible(true);
+                    source.Show();
+                    return;
+                }
+                imported = CoopRun.ImportSolo(selected, out reason);
+            }
             catch (Exception error)
             {
                 imported = null;
                 reason = error.Message;
-                Debug.LogWarning($"[probably_coop] could not import single-player save: {error.Message}");
+                Debug.LogWarning($"[probably_coop] save conversion failed: {error}");
             }
             if (imported == null)
             {

@@ -305,6 +305,23 @@ internal static class NativeActorFieldAccess
     private static int AuditedFieldToken(FieldInfo field)
     {
 #if PROBABLY_COOP_ANDROID_HOST_PREVIEW
+        // Harmony exposes the port field by name; the audited sites use PC reference tokens.
+        if (NativePlatform.IsAuditedAndroidRuntime && NativePlatform.IsAudited101Runtime)
+            return field.Name switch
+            {
+                "startingPerks" => NativePlatform.IsPublicRev5 ? 0x040012D3 : 0x040012D2,
+                "healthData" => NativePlatform.IsPublicRev5 ? 0x040012BF : 0x040012BE,
+                "appraisalBlacklist" => NativePlatform.IsPublicRev5 ? 0x04001258 : 0x04001257,
+                "appraiserLevel" => NativePlatform.IsPublicRev5 ? 0x04001254 : 0x04001253,
+                "appraisalPromotionDeclined" => NativePlatform.IsPublicRev5 ? 0x04001256 : 0x04001255,
+                "appraisalProgress" => NativePlatform.IsPublicRev5 ? 0x04001255 : 0x04001254,
+                "appraisalPromotionDay" => NativePlatform.IsPublicRev5 ? 0x04001257 : 0x04001256,
+                "playerName" => 0x040011EC,
+                "dumpingGroundMinorWoundImmunitySearchesLeft" => NativePlatform.IsPublicRev5 ? 0x0400128E : 0x0400128D,
+                "dumpingGroundMajorWoundImmunitySearchesLeft" => NativePlatform.IsPublicRev5 ? 0x0400128D : 0x0400128C,
+                "scavengingAttempts" => NativePlatform.IsPublicRev5 ? 0x0400128C : 0x0400128B,
+                _ => throw Invalid("Unmapped Android 101 field: " + field.Name),
+            };
         if (NativePlatform.IsAuditedAndroidRuntime)
             return field.Name switch
             {
