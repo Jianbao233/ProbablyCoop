@@ -13,7 +13,8 @@ internal static class Beta101EntryPoints
     internal static bool IsTargetBuild => typeof(PlayerStore).Module.ModuleVersionId ==
         new Guid("08d70b0d-4e1e-445b-925f-c588438dfaca") || typeof(PlayerStore).Module.ModuleVersionId ==
         new Guid("e3f29508-4345-4959-8823-cc6a2e414030") || typeof(PlayerStore).Module.ModuleVersionId ==
-        new Guid("9b338c6b-82bc-46db-a458-3c72e76e2590");
+        new Guid("9b338c6b-82bc-46db-a458-3c72e76e2590") || typeof(PlayerStore).Module.ModuleVersionId ==
+        new Guid("9a0cb393-3abf-4db7-8770-234a4933cd52");
 
     private static void VerifyTravelConsent(Type world)
     {
@@ -71,6 +72,44 @@ internal static class Beta101EntryPoints
         Type TypeOf(string name) => mod.GetType("ProbablyCoop." + name, throwOnError: true)!;
         var stash = typeof(PlayerStore).Assembly.GetType("HiddenStashHelper", throwOnError: true)!;
         Beta101CaptureLifetime.Run(TypeOf("NativeWorld"), TypeOf("NativeModelContext"));
+        if (typeof(PlayerStore).Module.ModuleVersionId == new Guid("9a0cb393-3abf-4db7-8770-234a4933cd52"))
+        {
+            var world = TypeOf("NativeWorld");
+            var autosave = typeof(PlayerStore).Assembly.GetType("AutosaveHelper", true)!;
+            var ctor = world.GetConstructor(Any, null, new[] { typeof(bool) }, null)!;
+            Require(Count(PatchProcessor.GetOriginalInstructions(ctor), Method(autosave, "SetModBlock")) == 1,
+                "cooperative sessions must block standalone autosaves");
+            Require(Count(PatchProcessor.GetOriginalInstructions(Method(world, "Close")), Method(world, "CloseSession")) == 1 &&
+                    Count(PatchProcessor.GetOriginalInstructions(Method(world, "CloseSession")), Method(autosave, "ClearModBlock")) == 1,
+                "leaving co-op must release the original autosave gate");
+            Require(Count(PatchProcessor.GetOriginalInstructions(Method(autosave, "GetBlockReason")), Method(autosave, "GetUnsettledReason")) == 1,
+                "automatic saves no longer consult the unsettled state");
+            foreach (var path in new[] { "GetManualSaveBlockReason", "GetUnsettledReason" })
+                Require(Count(PatchProcessor.GetOriginalInstructions(Method(autosave, path)), Method(autosave, "FindUnsettledReason")) == 1,
+                    "native save entry no longer shares the cooperative guard: " + path);
+            var nativeCustomer = (StoreClient)RuntimeHelpers.GetUninitializedObject(typeof(StoreClient));
+            var donation = typeof(StoreClient).GetField("donatedValueFunc", Any)!;
+            var capture = Method(world, "CaptureClient");
+            var restore = Method(world, "RestoreClient");
+            int totalDonated = 150;
+            donation.SetValue(nativeCustomer, (Func<int>)(() => totalDonated));
+            var first = (JObject)capture.Invoke(null, new object[] { nativeCustomer })!;
+            var replica = RuntimeHelpers.GetUninitializedObject(typeof(StoreClient));
+            restore.Invoke(null, new object[] { first, false, replica, null });
+            Require(((Func<int>)donation.GetValue(replica)!)() == 150, "missing first donation total");
+            totalDonated = 400;
+            Require(((Func<int>)donation.GetValue(replica)!)() == 150, "replica must use the captured total");
+            var onlyDonation = new HashSet<string> { "donatedValue" };
+            var update = capture.Invoke(null, new object[] { nativeCustomer });
+            restore.Invoke(null, new object[] { update, false, replica, onlyDonation });
+            Require(((Func<int>)donation.GetValue(replica)!)() == 400, "missing updated donation total");
+            donation.SetValue(nativeCustomer, null);
+            var ordinaryGuest = capture.Invoke(null, new object[] { nativeCustomer });
+            restore.Invoke(null, new object[] { ordinaryGuest, false, replica, onlyDonation });
+            Require(donation.GetValue(replica) == null, "donation callback leaked to an ordinary customer");
+            Console.WriteLine("PASS 102 donated total and incremental refresh without executing the host callback on the guest");
+            Console.WriteLine("PASS 102 native manual and automatic save gate wiring and co-op cleanup");
+        }
         VerifyTravelConsent(TypeOf("NativeWorld"));
         VerifyTransfer(TypeOf("NativeCoopSaveRecovery+Storage"));
         var opening = TypeOf("NativeOpening");

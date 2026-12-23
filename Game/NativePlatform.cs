@@ -47,15 +47,18 @@ internal static class NativePlatform
     }
 
     internal static bool IsBetaRev4 => ActorMvid == Rev4ActorMvid || AndroidReference.Value == Rev4Sha;
+    private static readonly System.Guid Public102Mvid = new System.Guid("9a0cb393-3abf-4db7-8770-234a4933cd52");
+    private const string Public102Sha = "EF911B18E4A8E918078A73750544035380C96FAF4BAC3D828C209FCCC89CDE59";
+    internal static bool IsPublic102 => ActorMvid == Public102Mvid;
     internal static bool IsPublicRev5 => ActorMvid == Rev5ActorMvid || AndroidReference.Value == Rev5Sha;
 
-    internal static string Audited101AssemblySha256 => IsPublicRev5 ? Rev5Sha : IsBetaRev4 ? Rev4Sha :
+    internal static string Audited101AssemblySha256 => IsPublic102 ? Public102Sha : IsPublicRev5 ? Rev5Sha : IsBetaRev4 ? Rev4Sha :
         "A9C1024E12FD1D37B8BFF7308564A613D15B5074943BEB1FB9355AA67ED9B2D6";
 
     internal static bool IsAudited101Runtime => MatchesAudited101Module(typeof(PlayerStore).Module);
 
     internal static bool MatchesAudited101Module(System.Reflection.Module module) =>
-        module == typeof(PlayerStore).Module && (ActorMvid == BetaActorMvid || IsBetaRev4 || IsPublicRev5);
+        module == typeof(PlayerStore).Module && (ActorMvid == BetaActorMvid || IsBetaRev4 || IsPublicRev5 || IsPublic102);
 
     internal static bool SupportsAuthorityContract => !IsAndroid || IsAuditedAndroidRuntime;
 

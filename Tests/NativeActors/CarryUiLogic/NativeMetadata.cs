@@ -34,6 +34,7 @@ internal static class NativeMetadata
             string expectedHash = moduleId switch
             {
                 "911508a6-e0eb-4cc0-91e8-e14b16ea28d7" => "725CB999D019DFF1FF31BED353C7F9BB8D81A7605A15DE1F80F5A3A6CF7B1D05", // 100 Rev13
+                "9a0cb393-3abf-4db7-8770-234a4933cd52" => "EF911B18E4A8E918078A73750544035380C96FAF4BAC3D828C209FCCC89CDE59", // 1.0.2.2
                 "9b338c6b-82bc-46db-a458-3c72e76e2590" => "7736DA3FF7D3278D7EEA21E7205D1B19FEF173643C4F86CAD034C829B9997D6D", // 1.0.1.5
                 _ => null
             };

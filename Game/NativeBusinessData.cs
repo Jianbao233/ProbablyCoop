@@ -97,6 +97,15 @@ internal sealed partial class NativeWorld
         };
         // Deferred captures retain their destination until the worker packs the
         // snapshot. Do not capture an actor block and then remove its target.
+        if (NativePlatform.IsPublic102)
+        {
+            data["decor"] = new JObject {
+                ["poster"] = StorePosterHelper.CurrentId,
+                ["unlocked"] = new JArray(store.storeDecorationUnlocked ?? Enumerable.Empty<string>()),
+                ["active"] = new JArray(store.storeDecorationActive ?? Enumerable.Empty<string>()),
+                ["layers"] = new JArray(store.storeDecorationLayersOn ?? Enumerable.Empty<string>())
+            };
+        }
         if(includePersonal)
         {
             data["health"]=Fields(store.healthData,HealthFields);
@@ -109,6 +118,16 @@ internal sealed partial class NativeWorld
         business=data;
         if(changed.Count==0) return null;
         var store=PlayerStore.Instance;
+        if (NativePlatform.IsPublic102 && changed.Contains("decor") && data["decor"] is JObject decor)
+        {
+            store.storeDecorationUnlocked = decor["unlocked"].Values<string>().ToList();
+            store.storeDecorationActive = decor["active"].Values<string>().ToList();
+            store.storeDecorationLayersOn = decor["layers"].Values<string>().ToList();
+            var poster = (string)decor["poster"];
+            if (StorePoster.Instance != null)
+                StorePoster.Instance.SetPoster(poster);
+            StoreDecorationHelper.RefreshScene();
+        }
         bool servicesChanged=changed.Contains("services");
         bool securityChanged=changed.Contains("security");
         bool newsChanged=changed.Contains("activeEvents");

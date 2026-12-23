@@ -144,7 +144,7 @@ internal static class NativeActorCarryAccess
         }
         // The exact assembly hash pins the full audited method set. Only the
         // known methods are resolved here. The whole-module scan runs offline.
-        var targets = (NativePlatform.IsPublicRev5 ? Rev5Manifest() : beta ? BetaManifest() : Manifest()).ToDictionary(target => target.Token);
+        var targets = (NativePlatform.IsPublic102 ? Public102Manifest() : NativePlatform.IsPublicRev5 ? Rev5Manifest() : beta ? BetaManifest() : Manifest()).ToDictionary(target => target.Token);
         var native = new NativeGameMethod(module);
         foreach (var target in targets.Values)
         {
@@ -314,6 +314,16 @@ internal static class NativeActorCarryAccess
     };
 
     // Steam public 27316719 (1.0.1.5). The whole-assembly scan includes generated methods.
+    private static Target[] Public102Manifest() => new[]
+    {
+        new Target(0x06003EEC, "GameItem EmporiumEntry::get_selectedBackpack()", new Site(1, 0x040028DD, false)),
+        new Target(0x06003EED, "System.Void EmporiumEntry::set_selectedBackpack(GameItem)", new Site(2, 0x040028DD, true)),
+        new Target(0x06003F56, "System.Void EmporiumEntry::TransferAfterhourToInv(System.Boolean)", new Site(1, 0x040028E1, false), new Site(15, 0x040028E1, false), new Site(31, 0x040028E2, false), new Site(45, 0x040028E2, false), new Site(61, 0x040028E0, false), new Site(75, 0x040028E0, false)),
+        new Target(0x06003F57, "System.Void EmporiumEntry::TransferBackpackToInv()", new Site(22, 0x040028E1, false)),
+        new Target(0x06003F58, "System.Collections.Generic.List`1<GameItem> EmporiumEntry::GetAllAfterhourOwnedItems()", new Site(76, 0x040028E1, false), new Site(89, 0x040028E1, false), new Site(158, 0x040028E2, false), new Site(171, 0x040028E2, false), new Site(243, 0x040028E0, false), new Site(256, 0x040028E0, false)),
+        new Target(0x06003F5B, SetupSignature, new Site(49, 0x040028E0, true), new Site(55, 0x040028E0, false), new Site(97, 0x040028E0, false), new Site(138, 0x040028E1, true), new Site(144, 0x040028E1, false), new Site(181, 0x040028E2, true), new Site(187, 0x040028E2, false), new Site(229, 0x040028E2, false), new Site(272, 0x040028E0, false), new Site(283, 0x040028E1, false), new Site(301, 0x040028E2, false), new Site(362, 0x040028E0, false), new Site(397, 0x040028E1, false), new Site(432, 0x040028E2, false)),
+    };
+
     private static Target[] Rev5Manifest() => new[]
     {
         new Target(0x06003DFF, "GameItem EmporiumEntry::get_selectedBackpack()", new Site(1, 0x04002823, false)),

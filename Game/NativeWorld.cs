@@ -131,6 +131,10 @@ internal sealed partial class NativeWorld
         this.host=host;
         if (host) { Host=this; model.Captured=CaptureExtra; model.CapturingItem=PrepareCaptureTooltips; model.CapturedIdentity=ObserveCaptureIdentity; }
         else { Guest=this; model.Applied=ApplyExtra; }
+        // Native mid-day saves omit the partner checkpoint. Only the paired
+        // settlement transaction can write a resumable cooperative save.
+        if (NativePlatform.IsPublic102)
+            AutosaveHelper.SetModBlock("probably_coop", "Co-op saves at the end of the day");
     }
     internal void Close()
     {
@@ -191,7 +195,11 @@ internal sealed partial class NativeWorld
         }
         tripUi?.Close(); tripUi=null;
         splitGround?.Dispose(); splitGround=null;
-        if(Host==null && Guest==null) NativeSpriteTransfer.Clear();
+        if(Host==null && Guest==null)
+        {
+            if (NativePlatform.IsPublic102) AutosaveHelper.ClearModBlock("probably_coop");
+            NativeSpriteTransfer.Clear();
+        }
     }
 
     internal void TickHost(NativeShop authority, ReplicaLink connection,ShopLink shopLink)
@@ -1070,6 +1078,8 @@ internal sealed partial class NativeWorld
         if(source==null) return null;
         var data=new JObject();
         foreach(var field in ClientFields) data[field.Name]=NativeSnapshotCodec.FieldValue(field.GetValue(source));
+        if (NativePlatform.IsPublic102)
+            data["donatedValue"] = source.donatedValueFunc is { } readDonation ? new JValue(readDonation()) : JValue.CreateNull();
         var barter=source.barterOffer;
         data["barter"]=barter==null ? null : new JObject {
             ["text"]=barter.barterTextBody,["free"]=barter.isFreeReward,["index"]=barter.currentSetIndex,
@@ -1093,13 +1103,18 @@ internal sealed partial class NativeWorld
     internal static StoreClient RestoreClient(JObject data, bool includeItemQueries = false, StoreClient existing = null,
         HashSet<string> changes = null)
     {
-        if(data.Count!=ClientFields.Length+(includeItemQueries ? 3 : 2)) throw new InvalidDataException("Client contract mismatch");
+        if(data.Count!=ClientFields.Length + (includeItemQueries ? 3 : 2) + (NativePlatform.IsPublic102 ? 1 : 0)) throw new InvalidDataException("Client contract mismatch");
         var client=existing ?? new StoreClient();
         foreach(var field in ClientFields)
         {
             if(changes!=null && !changes.Contains(field.Name)) continue;
             if(!data.TryGetValue(field.Name,out var value)) throw new InvalidDataException("Missing native client field");
             field.SetValue(client,value.Type==JTokenType.Null ? null : value.ToObject(field.FieldType));
+        }
+        if (NativePlatform.IsPublic102 && (changes == null || changes.Contains("donatedValue")))
+        {
+            int? donatedValue = (int?)data["donatedValue"];
+            client.donatedValueFunc = donatedValue is int total ? () => total : null;
         }
         if(data["barter"] is JObject b && (changes==null || changes.Contains("barter")))
         {

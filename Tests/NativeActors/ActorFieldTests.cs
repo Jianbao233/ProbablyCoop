@@ -153,7 +153,7 @@ internal static class ActorFieldTests
             carryOperands += carry;
         }
         Equal(NativePlatform.IsAudited101Runtime ? 83 : 82, fieldMethods);
-        Equal(NativePlatform.IsPublicRev5 ? 163 : NativePlatform.IsBetaRev4 ? 163 : NativePlatform.IsAudited101Runtime ? 162 : 161, fieldOperands);
+        Equal(NativePlatform.IsPublic102 || NativePlatform.IsPublicRev5 ? 163 : NativePlatform.IsBetaRev4 ? 163 : NativePlatform.IsAudited101Runtime ? 162 : 161, fieldOperands);
         Equal(6, carryMethods);
         Equal(29, carryOperands);
     }
